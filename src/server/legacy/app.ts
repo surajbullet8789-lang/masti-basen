@@ -15,7 +15,6 @@ import { db } from './db';
 
 const app = express();
 const PORT = 3000;
-const isProd = process.env.NODE_ENV === 'production';
 
 // Helper to build API Root Discovery Payload
 const getApiRootDiscovery = (req: express.Request) => {
