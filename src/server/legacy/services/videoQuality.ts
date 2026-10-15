@@ -1,9 +1,9 @@
-import path from 'path';
-import fs from 'fs';
-import { spawn } from 'child_process';
-import { VideoQualityOption, VideoQualityLevel } from '../../src/types.js';
+import path from 'pathe';
+import fs from '../shims/fs';
+import { spawn } from '../shims/child_process';
+import { VideoQualityOption, VideoQualityLevel } from '@/legacy-app/types';
 
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOADS_DIR = path.resolve('/', 'uploads');
 const QUALITIES_DIR = path.join(UPLOADS_DIR, 'qualities');
 
 if (!fs.existsSync(QUALITIES_DIR)) {

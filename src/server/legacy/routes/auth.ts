@@ -1,8 +1,8 @@
-import { Router, Response } from 'express';
+import { Router, Response } from '../shims/express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { db } from '../db.js';
-import { AuthenticatedRequest, authenticate, JWT_SECRET } from '../middleware/auth.js';
+import jwt from '../shims/jsonwebtoken';
+import { db } from '../db';
+import { AuthenticatedRequest, authenticate, JWT_SECRET } from '../middleware/auth';
 
 const router = Router();
 

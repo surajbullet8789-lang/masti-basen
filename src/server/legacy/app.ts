@@ -1,17 +1,17 @@
-import express from 'express';
+import express from './shims/express';
 import cors from 'cors';
-import path from 'path';
-import fs from 'fs';
+import path from 'pathe';
+import fs from './shims/fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import authRouter from './server/routes/auth.js';
-import mediaRouter from './server/routes/media.js';
-import keysRouter from './server/routes/keys.js';
-import adminRouter from './server/routes/admin.js';
-import socialRouter from './server/routes/social.js';
-import videosRouter from './server/routes/videos.js';
-import searchRouter from './server/routes/search.js';
-import { db } from './server/db.js';
+import authRouter from './server/routes/auth';
+import mediaRouter from './server/routes/media';
+import keysRouter from './server/routes/keys';
+import adminRouter from './server/routes/admin';
+import socialRouter from './server/routes/social';
+import videosRouter from './server/routes/videos';
+import searchRouter from './server/routes/search';
+import { db } from './server/db';
 
 dotenv.config();
 

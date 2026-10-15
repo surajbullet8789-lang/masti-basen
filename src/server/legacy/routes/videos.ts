@@ -1,14 +1,14 @@
-import { Router, Request, Response } from 'express';
-import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
+import { Router, Request, Response } from '../shims/express';
+import multer from '../shims/multer';
+import path from 'pathe';
+import fs from '../shims/fs';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db.js';
-import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth.js';
-import { buildQualityOptions } from '../services/videoQuality.js';
+import { db } from '../db';
+import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
+import { buildQualityOptions } from '../services/videoQuality';
 
 const router = Router();
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOADS_DIR = path.resolve('/', 'uploads');
 
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });

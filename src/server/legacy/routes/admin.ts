@@ -1,6 +1,6 @@
-import { Router, Request, Response } from 'express';
-import { db } from '../db.js';
-import { AuthenticatedRequest, authenticate, requireAdmin } from '../middleware/auth.js';
+import { Router, Request, Response } from '../shims/express';
+import { db } from '../db';
+import { AuthenticatedRequest, authenticate, requireAdmin } from '../middleware/auth';
 
 const router = Router();
 

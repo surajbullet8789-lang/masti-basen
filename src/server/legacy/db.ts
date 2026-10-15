@@ -1,12 +1,12 @@
-import fs from 'fs';
-import path from 'path';
+import fs from './shims/fs';
+import path from 'pathe';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, MonetizationData, VideoFeedItem, AdMobConfig } from '../src/types.js';
-import { buildQualityOptions } from './services/videoQuality.js';
+import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
+import { buildQualityOptions } from './services/videoQuality';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const DATA_DIR = path.resolve('/', 'data');
+const UPLOADS_DIR = path.resolve('/', 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'mastibash_db.json');
 
 // Ensure directories exist

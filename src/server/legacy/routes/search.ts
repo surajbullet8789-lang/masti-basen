@@ -1,7 +1,7 @@
-import { Router, Request, Response } from 'express';
-import { db } from '../db.js';
-import { optionalAuth, AuthenticatedRequest } from '../middleware/auth.js';
-import { buildQualityOptions } from '../services/videoQuality.js';
+import { Router, Request, Response } from '../shims/express';
+import { db } from '../db';
+import { optionalAuth, AuthenticatedRequest } from '../middleware/auth';
+import { buildQualityOptions } from '../services/videoQuality';
 
 const router = Router();
 

@@ -1,7 +1,7 @@
-import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import { db } from '../db.js';
-import { User } from '../../src/types.js';
+import { Request, Response, NextFunction } from '../shims/express';
+import jwt from '../shims/jsonwebtoken';
+import { db } from '../db';
+import { User } from '@/legacy-app/types';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'mastibash_super_secret_jwt_key_change_in_production';
 
