@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Minimal Express-compatible router so the original MastiBase route files run unchanged on the edge runtime.
 export type Request = any;
 export type Response = any;

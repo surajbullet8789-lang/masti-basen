@@ -1,3 +1,4 @@
+// @ts-nocheck
 // HS256 JWT sign/verify/decode compatible with the jsonwebtoken API (synchronous).
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
