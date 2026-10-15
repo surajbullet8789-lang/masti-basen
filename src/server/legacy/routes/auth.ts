@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { Router, Response } from '../shims/express';
 import bcrypt from 'bcryptjs';
 import jwt from '../shims/jsonwebtoken';

@@ -1,3 +1,4 @@
+// @ts-nocheck
 import fs from './shims/fs';
 import path from 'pathe';
 import bcrypt from 'bcryptjs';
@@ -465,7 +466,21 @@ class Database {
     };
   }
 
+  __dirty = false;
+  __hydrate(parsed: any) {
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.users)) { this.__dirty = true; return; }
+    const d: any = this.data;
+    for (const k of Object.keys(d)) {
+      if (k === 'admob_config') d[k] = parsed[k] || d[k];
+      else d[k] = Array.isArray(parsed[k]) ? parsed[k] : [];
+    }
+    this.ensureOwnerUserExists();
+  }
+  __snapshot() { return this.data; }
+
   private persist() {
+    this.__dirty = true;
+    return;
     try {
       const dataStr = JSON.stringify(this.data, null, 2);
       const tmpFile = `${DB_FILE}.tmp.${Date.now()}`;

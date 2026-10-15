@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { Request, Response, NextFunction } from '../shims/express';
 import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';

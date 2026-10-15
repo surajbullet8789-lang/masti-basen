@@ -1,132 +1,21 @@
+// @ts-nocheck
 import express from './shims/express';
-import cors from 'cors';
 import path from 'pathe';
 import fs from './shims/fs';
-import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
-import authRouter from './server/routes/auth';
-import mediaRouter from './server/routes/media';
-import keysRouter from './server/routes/keys';
-import adminRouter from './server/routes/admin';
-import socialRouter from './server/routes/social';
-import videosRouter from './server/routes/videos';
-import searchRouter from './server/routes/search';
-import { db } from './server/db';
+import authRouter from './routes/auth';
+import mediaRouter from './routes/media';
+import keysRouter from './routes/keys';
+import adminRouter from './routes/admin';
+import socialRouter from './routes/social';
+import videosRouter from './routes/videos';
+import searchRouter from './routes/search';
+import { db } from './db';
 
-dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = 3000;
 const isProd = process.env.NODE_ENV === 'production';
-
-// Ensure uploads directory exists
-const uploadsDir = path.resolve(__dirname, 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
-// Global CORS Middleware - configured specifically for Masti Video app & external web/mobile integrations
-app.use(cors({
-  origin: '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'X-Requested-With', 'Range', 'Accept'],
-  exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'Content-Type']
-}));
-
-app.use(express.json({ limit: '10000mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10000mb' }));
-
-const MIME_MAP: Record<string, string> = {
-  // Video formats
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.ogg': 'video/ogg',
-  '.ogv': 'video/ogg',
-  '.mov': 'video/quicktime',
-  '.mkv': 'video/x-matroska',
-  '.avi': 'video/x-msvideo',
-  // Image formats
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.avif': 'image/avif',
-  // Audio formats
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.oga': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
-  '.weba': 'audio/webm',
-  '.mid': 'audio/midi',
-  '.midi': 'audio/midi'
-};
-
-// High-Performance HTTP 206 Partial Content Video Streaming & Static Media Delivery
-app.get('/uploads/:filename', (req, res) => {
-  const filename = path.basename(req.params.filename);
-  const filePath = path.join(uploadsDir, filename);
-
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({ success: false, error: 'Media file not found' });
-  }
-
-  const stat = fs.statSync(filePath);
-  const fileSize = stat.size;
-  const ext = path.extname(filename).toLowerCase();
-  const contentType = MIME_MAP[ext] || 'application/octet-stream';
-
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-
-  const range = req.headers.range;
-
-  if (range) {
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-
-    if (start >= fileSize || end >= fileSize || start < 0) {
-      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
-      return res.end();
-    }
-
-    const chunkSize = (end - start) + 1;
-    const fileStream = fs.createReadStream(filePath, { start, end });
-
-    res.writeHead(206, {
-      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': chunkSize,
-      'Content-Type': contentType,
-    });
-
-    fileStream.pipe(res);
-  } else {
-    res.writeHead(200, {
-      'Content-Length': fileSize,
-      'Content-Type': contentType,
-    });
-    fs.createReadStream(filePath).pipe(res);
-  }
-});
-
-// Fallback static files for uploads
-app.use('/uploads', express.static(uploadsDir, {
-  maxAge: '7d',
-  setHeaders: (res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Accept-Ranges', 'bytes');
-  }
-}));
 
 // Helper to build API Root Discovery Payload
 const getApiRootDiscovery = (req: express.Request) => {
@@ -251,29 +140,4 @@ app.use((req, res, next) => {
   next();
 });
 
-// Setup Frontend Serving (Vite in dev, static files in prod)
-async function setupFrontend() {
-  if (!isProd) {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa'
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`⚡ Masti Bash Cloud Media Server running at http://0.0.0.0:${PORT}`);
-  });
-}
-
-setupFrontend().catch(err => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+export default app;

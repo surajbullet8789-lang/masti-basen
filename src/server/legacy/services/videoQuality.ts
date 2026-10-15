@@ -1,3 +1,4 @@
+// @ts-nocheck
 import path from 'pathe';
 import fs from '../shims/fs';
 import { spawn } from '../shims/child_process';

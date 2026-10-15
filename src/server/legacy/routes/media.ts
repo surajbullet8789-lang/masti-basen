@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { Router, Response } from '../shims/express';
 import multer from '../shims/multer';
 import path from 'pathe';

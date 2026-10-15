@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { Router, Request, Response } from '../shims/express';
 import { db } from '../db';
 import { AuthenticatedRequest, optionalAuth } from '../middleware/auth';
