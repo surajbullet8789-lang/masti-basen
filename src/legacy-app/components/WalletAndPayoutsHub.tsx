@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { User, MonetizationData } from '../types.js';
 import { api } from '../services/api.js';

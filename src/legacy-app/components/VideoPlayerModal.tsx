@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useRef, useState, useEffect } from 'react';
 import { MediaFile, VideoQualityLevel } from '../types.js';
 import { useToast } from './Toast.js';

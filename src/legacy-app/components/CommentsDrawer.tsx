@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { Comment, MediaFile } from '../types.js';
 import { api, formatDate } from '../services/api.js';

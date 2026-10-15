@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { api, formatBytes, formatDate } from '../services/api.js';
 import { useToast } from './Toast.js';

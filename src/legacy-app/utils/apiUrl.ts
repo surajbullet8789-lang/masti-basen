@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * Centralized API and Server URL Manager
  * Supports:

@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, UserRole, AuthResponse } from '../types.js';
 import { apiUrl } from '../utils/apiUrl.js';

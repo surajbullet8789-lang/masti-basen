@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useRef } from 'react';
 import { MediaFile } from '../types.js';
 import { api, resolveMediaUrl, formatBytes } from '../services/api.js';

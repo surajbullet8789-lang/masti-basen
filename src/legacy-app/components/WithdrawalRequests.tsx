@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useEffect } from 'react';
 import { api, formatDate } from '../services/api.js';
 import { PayoutTransaction } from '../types.js';

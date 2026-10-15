@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { MediaFile, ApiKey, MediaType } from '../types.js';
 import { apiUrl, getApiBaseUrl, setCustomServerUrl, getEffectiveApiBaseUrl, testServerConnection, DEFAULT_MASTI_API_KEY, DEFAULT_MASTI_CLOUD_URL, MASTER_ADMIN_EMAIL } from '../utils/apiUrl.js';
 

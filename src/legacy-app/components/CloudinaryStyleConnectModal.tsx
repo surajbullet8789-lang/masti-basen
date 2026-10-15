@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';

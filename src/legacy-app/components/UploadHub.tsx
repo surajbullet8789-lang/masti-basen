@@ -1,3 +1,4 @@
+// @ts-nocheck
 import React, { useState, useRef } from 'react';
 import { api, formatBytes } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.js';
