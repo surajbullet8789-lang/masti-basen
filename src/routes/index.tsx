@@ -1,24 +1,30 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, ClientOnly } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
-// No head() here: the home route inherits title/description/og/twitter from
-// __root.tsx, and ships no og:image so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+const App = lazy(() => import("@/legacy-app/App"));
+
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "MastiBase - Cloud Media Storage & Delivery" },
+      { name: "description", content: "MastiBase is a high-performance cloud media storage and management platform for videos and images with lightning-fast REST API delivery." },
+      { property: "og:title", content: "MastiBase - Cloud Media Storage & Delivery" },
+      { property: "og:description", content: "High-performance cloud media storage for videos and images with fast REST API delivery." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
+    <div id="root">
+      <ClientOnly fallback={null}>
+        <Suspense fallback={null}>
+          <App />
+        </Suspense>
+      </ClientOnly>
     </div>
   );
 }
