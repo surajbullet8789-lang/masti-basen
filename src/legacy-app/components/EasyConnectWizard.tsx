@@ -7,6 +7,7 @@ import {
   Sparkles, ShieldCheck, ArrowUpRight, Key, Lock, Terminal, Layers
 } from 'lucide-react';
 import { useToast } from './Toast';
+import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
 
 export const EasyConnectWizard: React.FC = () => {
   const { showToast } = useToast();
@@ -19,7 +20,7 @@ export const EasyConnectWizard: React.FC = () => {
   const [showKey, setShowKey] = useState<boolean>(false);
 
   // Automatically detect current server host origin
-  const currentBaseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+  const currentBaseUrl = PUBLIC_SERVER_URL;
 
   const copyCode = (code: string, label: string) => {
     navigator.clipboard.writeText(code);

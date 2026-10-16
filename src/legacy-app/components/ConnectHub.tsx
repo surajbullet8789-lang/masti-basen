@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';
 import { api, formatDate } from '../services/api.js';
+import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
 import { ApiKey, MediaFile } from '../types.js';
 import { 
   Zap, Copy, Check, Smartphone, Flame, 
@@ -49,7 +50,7 @@ export const ConnectHub: React.FC = () => {
   });
 
   // Automatically detect current server host origin
-  const currentBaseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+  const currentBaseUrl = PUBLIC_SERVER_URL;
   
   const activeApiKey = keys[0]?.key || user?.apiKey || 'mb_live_usr_masti_cinema';
   const currentUserEmail = user?.email || 'rajkalikumar8789@gmail.com';

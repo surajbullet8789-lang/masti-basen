@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';
+import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
 import {
   Sparkles,
   UploadCloud,
@@ -46,7 +47,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const { showToast } = useToast();
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  const currentPublicUrl = typeof window !== 'undefined' ? window.location.origin : 'https://ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+  const currentPublicUrl = PUBLIC_SERVER_URL;
 
   const handleCopyPublicUrl = () => {
     navigator.clipboard.writeText(currentPublicUrl);

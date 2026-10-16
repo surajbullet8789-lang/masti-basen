@@ -7,7 +7,8 @@
  * 3. Default fallback to current host / origin (relative paths)
  */
 
-export const DEFAULT_MASTI_CLOUD_URL = 'https://ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+export const PUBLIC_SERVER_URL = 'https://masti-basen.lovable.app';
+export const DEFAULT_MASTI_CLOUD_URL = PUBLIC_SERVER_URL;
 export const DEFAULT_MASTI_API_KEY = 'mb_live_aebb2e8c7b9843449bd7f4cb';
 export const MASTER_ADMIN_EMAIL = 'rajkalikumar8789@gmail.com';
 

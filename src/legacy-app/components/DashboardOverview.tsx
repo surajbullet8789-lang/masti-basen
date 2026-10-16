@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { MediaFile, CreatorProfileItem } from '../types.js';
 import { formatBytes, formatDate, resolveMediaUrl, api } from '../services/api.js';
+import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
 import { useToast } from './Toast.js';
 import {
   Film,
@@ -74,7 +75,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     });
   }, []);
 
-  const currentPublicServerUrl = typeof window !== 'undefined' ? window.location.origin : 'https://ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+  const currentPublicServerUrl = PUBLIC_SERVER_URL;
 
   const handleCopyServerUrl = () => {
     navigator.clipboard.writeText(currentPublicServerUrl);
