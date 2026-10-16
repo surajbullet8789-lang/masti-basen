@@ -2,6 +2,7 @@
 import fs from './shims/fs';
 import path from 'pathe';
 import bcrypt from 'bcryptjs';
+bcrypt.setRandomFallback((n: number) => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(n))));
 import { v4 as uuidv4 } from 'uuid';
 import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
 import { buildQualityOptions } from './services/videoQuality';
