@@ -18,7 +18,7 @@ const PORT = 3000;
 
 // Helper to build API Root Discovery Payload
 const getApiRootDiscovery = (req: express.Request) => {
-  const host = req.headers['x-forwarded-host'] || req.headers.host || 'ais-dev-vqsmp4cogfojsrm6tre6zu-18143192690.asia-east1.run.app';
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'masti-basen.lovable.app';
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
   const baseUrl = `${proto}://${host}`;
   const admob = db.getAdMobConfig();
