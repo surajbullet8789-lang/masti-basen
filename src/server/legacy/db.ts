@@ -2511,5 +2511,12 @@ class Database {
   }
 }
 
-export const db = new Database();
+// Lazy: Workers forbid random values at global scope, so construct on first use (inside a request).
+let __dbInstance: any = null;
+const __getDb = () => (__dbInstance ??= new Database());
+export const db: Database = new Proxy({} as any, {
+  get(_t, prop) { const d = __getDb(); const v = d[prop]; return typeof v === 'function' ? v.bind(d) : v; },
+  set(_t, prop, value) { __getDb()[prop] = value; return true; },
+  has(_t, prop) { return prop in __getDb(); },
+});
 
