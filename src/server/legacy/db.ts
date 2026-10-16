@@ -2,6 +2,10 @@
 import fs from './shims/fs';
 import path from 'pathe';
 import bcrypt from 'bcryptjs';
+bcrypt.setRandomFallback((n: number) => {
+  try { return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(n))); }
+  catch { return Array.from({ length: n }, () => Math.floor(Math.random() * 256)); }
+});
 import { v4 as uuidv4 } from 'uuid';
 import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
 import { buildQualityOptions } from './services/videoQuality';
@@ -2507,5 +2511,12 @@ class Database {
   }
 }
 
-export const db = new Database();
+// Lazy: Workers forbid random values at global scope, so construct on first use (inside a request).
+let __dbInstance: any = null;
+const __getDb = () => (__dbInstance ??= new Database());
+export const db: Database = new Proxy({} as any, {
+  get(_t, prop) { const d = __getDb(); const v = d[prop]; return typeof v === 'function' ? v.bind(d) : v; },
+  set(_t, prop, value) { __getDb()[prop] = value; return true; },
+  has(_t, prop) { return prop in __getDb(); },
+});
 
