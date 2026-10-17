@@ -7,7 +7,9 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
 import { MediaType } from '@/legacy-app/types';
-import { buildQualityOptions, resolveQualityFile } from '../services/videoQuality';
+import { buildQualityOptions, normalizeQuality } from '../services/videoQuality';
+
+const REAL_QUALITY_LEVELS = ['260p', '360p', '460p', '720p', '1080p'];
 
 const router = Router();
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -97,6 +99,7 @@ const enrichMediaItem = (item: any, req: any) => {
     hlsUrl: item.mediaType === 'video' ? `${baseUrl}/api/v1/hls/${item.id}/master.m3u8` : undefined,
     qualities: qualityInfo.qualities,
     qualityUrls: qualityInfo.qualityUrls,
+    availableQualities: item.mediaType === 'video' ? Object.keys(item.qualityFiles || {}) : undefined,
     title: displayTitle,
     name: displayTitle,
     thumbnailUrl: item.posterUrl ? (item.posterUrl.startsWith('/') ? `${baseUrl}${item.posterUrl}` : item.posterUrl) : fullUrl
@@ -519,7 +522,9 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   }
 });
 
-// 4.1 Stream Media by ID with HTTP Range and Video Quality (1080p, 720p, 460p, 360p, 260p) support
+// 4.1 Stream Media by ID with real Video Quality (1080p, 720p, 460p, 360p, 260p) support.
+// Each quality is a separately encoded file stored in Masti Base storage; the original is used
+// only for 'auto' or when the requested quality is higher than the source / not yet generated.
 router.get('/stream/:id', (req, res) => {
   try {
     const item = db.getMediaById(req.params.id);
@@ -527,65 +532,82 @@ router.get('/stream/:id', (req, res) => {
       return res.status(404).json({ success: false, error: 'Media file not found' });
     }
 
-    const requestedQuality = (req.query.quality as string) || 'auto';
-    const { filePath, isTranscoded } = resolveQualityFile(item.storedName, requestedQuality);
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    const base = host ? `${proto}://${host}` : '';
 
-    let activeFilePath = filePath;
-    if (!fs.existsSync(activeFilePath)) {
-      activeFilePath = path.join(UPLOADS_DIR, item.storedName);
-    }
-
-    if (!fs.existsSync(activeFilePath)) {
-      // If external URL redirect
-      if (item.fileUrl && item.fileUrl.startsWith('http')) {
-        return res.redirect(item.fileUrl);
-      }
-      return res.status(404).json({ success: false, error: 'File binary not found on storage disk' });
-    }
-
-    const stat = fs.statSync(activeFilePath);
-    const fileSize = stat.size;
-    const contentType = item.mimeType || 'video/mp4';
+    const quality = normalizeQuality((req.query.quality as string) || 'auto');
+    const variant = quality !== 'auto' ? item.qualityFiles?.[quality] : undefined;
 
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('X-Video-Quality', requestedQuality);
-    res.setHeader('X-Video-Transcoded', isTranscoded ? 'true' : 'false');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Video-Quality', variant ? quality : 'original');
+    res.setHeader('X-Video-Transcoded', variant ? 'true' : 'false');
 
-    const range = req.headers.range;
-
-    if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-
-      if (start >= fileSize || end >= fileSize || start < 0) {
-        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
-        return res.end();
-      }
-
-      const chunkSize = (end - start) + 1;
-      const fileStream = fs.createReadStream(activeFilePath, { start, end });
-
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': contentType,
-      });
-
-      fileStream.pipe(res);
-    } else {
-      res.writeHead(200, {
-        'Content-Length': fileSize,
-        'Content-Type': contentType,
-      });
-      fs.createReadStream(activeFilePath).pipe(res);
+    if (variant) {
+      return res.redirect(`${base}/uploads/${encodeURIComponent(variant)}`);
     }
+    if (item.storedName) {
+      return res.redirect(`${base}/uploads/${encodeURIComponent(item.storedName)}`);
+    }
+    if (item.fileUrl && item.fileUrl.startsWith('http')) {
+      return res.redirect(item.fileUrl);
+    }
+    return res.status(404).json({ success: false, error: 'File not found in storage' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: 'Streaming error' });
   }
+});
+
+// 4.2 Save a real encoded quality version (260p/360p/460p/720p/1080p) generated by Masti Base
+router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const item = db.getMediaById(req.params.id);
+    if (!item || item.mediaType !== 'video') {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Not allowed' });
+    }
+    const quality = req.params.quality;
+    if (!REAL_QUALITY_LEVELS.includes(quality)) {
+      return res.status(400).json({ success: false, error: 'Invalid quality' });
+    }
+    const fd: FormData | undefined = (req as any)._formData;
+    let file: File | undefined;
+    fd?.forEach((v) => { if (!file && typeof v !== 'string') file = v as File; });
+    if (!file || file.size < 1000) {
+      return res.status(400).json({ success: false, error: 'Quality file missing' });
+    }
+    const ext = path.extname(item.storedName || '');
+    const baseName = path.basename(item.storedName || item.id, ext);
+    const name = `qualities/${baseName}_${quality}.mp4`;
+    await (req as any)._saveUpload(name, file, 'video/mp4');
+    const updated = db.updateMediaFile(item.id, {
+      qualityFiles: { ...(item.qualityFiles || {}), [quality]: name },
+      qualitySizes: { ...(item.qualitySizes || {}), [quality]: file.size }
+    } as any);
+    return res.json({ success: true, data: enrichMediaItem(updated, req) });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to save quality' });
+  }
+});
+
+// 4.3 Mark quality generation finished (ready) or failed for a video
+router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+  const item = db.getMediaById(req.params.id);
+  if (!item) return res.status(404).json({ success: false, error: 'Video not found' });
+  const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+  if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+    return res.status(403).json({ success: false, error: 'Not allowed' });
+  }
+  const status = req.body?.status === 'failed' ? 'failed' : 'ready';
+  const updated = db.updateMediaFile(item.id, {
+    qualityStatus: status,
+    sourceShortSide: Number(req.body?.sourceShortSide) || undefined
+  } as any);
+  return res.json({ success: true, data: enrichMediaItem(updated, req) });
 });
 
 // 5. Update Media Metadata (Title, Caption, Music/Audio, Tags, Folder, User details)
