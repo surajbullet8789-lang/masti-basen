@@ -47,6 +47,36 @@ export interface MediaFilterParams {
 }
 
 export const api = {
+  generateQualities: async (media: MediaFile, source?: Blob, onProgress?: (progress: { quality: string; percent: number }) => void) => {
+    const { encodeVideoQualities } = await import('./videoEncoding');
+    const original = source || await (async () => {
+      const response = await apiFetch(`/api/v1/media/stream/${media.id}?quality=auto`);
+      if (!response.ok) throw new Error('Original video download nahi hua.');
+      return response.blob();
+    })();
+    try {
+      const result = await encodeVideoQualities(original, async (quality, blob) => {
+        const form = new FormData();
+        form.append('file', blob, `${media.id}_${quality}.mp4`);
+        const headers = getAuthHeaders();
+        delete headers['Content-Type'];
+        const response = await apiFetch(`/api/v1/media/${media.id}/quality/${quality}`, { method: 'POST', headers, body: form });
+        const data = await parseSafeJson(response);
+        if (!response.ok || !data.success) throw new Error(data.error || `${quality} save nahi hui.`);
+      }, onProgress, Object.keys(media.qualityFiles || {}));
+      const response = await apiFetch(`/api/v1/media/${media.id}/quality-status`, {
+        method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ status: 'ready', sourceShortSide: result.sourceShortSide }),
+      });
+      const data = await parseSafeJson(response);
+      if (!response.ok || !data.success) throw new Error(data.error || 'Quality status save nahi hua.');
+      return data.data;
+    } catch (error) {
+      await apiFetch(`/api/v1/media/${media.id}/quality-status`, {
+        method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ status: 'failed' }),
+      }).catch(() => undefined);
+      throw error;
+    }
+  },
   // Upload files with real progress callback
   uploadFiles: (
     files: File[],

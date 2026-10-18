@@ -37,9 +37,10 @@ export function buildQualityOptions(
   mediaId: string, 
   baseUrl: string, 
   _originalWidth?: number, 
-  _originalHeight?: number
+  _originalHeight?: number,
+  qualityFiles: Record<string, string> = {}
 ): { qualities: VideoQualityOption[]; qualityUrls: Record<string, string> } {
-  const qualities: VideoQualityOption[] = QUALITY_PRESETS.map(preset => ({
+  const qualities: VideoQualityOption[] = QUALITY_PRESETS.filter(preset => qualityFiles[preset.quality]).map(preset => ({
     quality: preset.quality,
     label: preset.label,
     resolution: preset.resolution,
@@ -57,19 +58,10 @@ export function buildQualityOptions(
     url: `${baseUrl}/api/v1/media/stream/${mediaId}?quality=auto`
   });
 
-  const qualityUrls: Record<string, string> = {
-    '1080p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=1080p`,
-    '720p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=720p`,
-    '460p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=460p`,
-    '480p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=460p`,
-    '360p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=360p`,
-    '260p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=260p`,
-    '240p': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=260p`,
-    'high': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=1080p`,
-    'medium': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=460p`,
-    'low': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=360p`,
-    'auto': `${baseUrl}/api/v1/media/stream/${mediaId}?quality=auto`
-  };
+  const qualityUrls: Record<string, string> = Object.fromEntries(qualities.map(p => [p.quality, p.url]));
+  for (const [alias, target] of Object.entries({ high: '1080p', medium: '460p', low: '360p', '480p': '460p', '240p': '260p' })) {
+    if (qualityUrls[target]) qualityUrls[alias] = qualityUrls[target];
+  }
 
   return { qualities, qualityUrls };
 }

@@ -2387,7 +2387,7 @@ class Database {
         fullThumbnailUrl = `${baseUrl}${fullThumbnailUrl}`;
       }
 
-      const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height);
+      const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, (video as any).qualityFiles);
 
       return {
         id: video.id,

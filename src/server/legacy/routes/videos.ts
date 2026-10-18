@@ -234,7 +234,7 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const baseUrl = getBaseUrl(req);
 
     const enriched = items.map(item => {
-      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height);
+      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
       return {
         ...item,
         url: item.fileUrl.startsWith('/') ? `${baseUrl}${item.fileUrl}` : item.fileUrl,
@@ -261,7 +261,7 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 
     const creator = db.findUserById(video.userId);
     const baseUrl = getBaseUrl(req);
-    const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height);
+    const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, video.qualityFiles);
 
     return res.json({
       success: true,

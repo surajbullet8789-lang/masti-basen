@@ -50,7 +50,7 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       );
       return matchTitle || matchCaption || matchOriginalName || matchCreator || matchTags;
     }).slice(0, limit).map(item => {
-      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height);
+      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
       const creator = db.findUserById(item.userId);
       return {
         ...item,

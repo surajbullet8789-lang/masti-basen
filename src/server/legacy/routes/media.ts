@@ -87,7 +87,7 @@ const enrichMediaItem = (item: any, req: any) => {
   const displayTitle = item.title || item.originalName;
 
   const qualityInfo = item.mediaType === 'video'
-    ? buildQualityOptions(item.id, baseUrl, item.width, item.height)
+    ? buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles)
     : { qualities: undefined, qualityUrls: undefined };
 
   return {
@@ -547,6 +547,9 @@ router.get('/stream/:id', (req, res) => {
     if (variant) {
       return res.redirect(`${base}/uploads/${encodeURIComponent(variant)}`);
     }
+    if (quality !== 'auto') {
+      return res.status(409).json({ success: false, error: 'Selected quality is not ready', quality, availableQualities: Object.keys(item.qualityFiles || {}) });
+    }
     if (item.storedName) {
       return res.redirect(`${base}/uploads/${encodeURIComponent(item.storedName)}`);
     }
@@ -580,6 +583,18 @@ router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequ
     if (!file || file.size < 1000) {
       return res.status(400).json({ success: false, error: 'Quality file missing' });
     }
+    // Pure metadata parsing works on the hosted runtime; never trust a filename or client dimensions.
+    const { Input, BlobSource, MP4 } = await import('mediabunny');
+    const input = new Input({ source: new BlobSource(file), formats: [MP4] });
+    let dimensions;
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      if (!track) return res.status(400).json({ success: false, error: 'MP4 video track missing' });
+      dimensions = { width: await track.getDisplayWidth(), height: await track.getDisplayHeight() };
+      if (Math.min(dimensions.width, dimensions.height) !== parseInt(quality, 10)) {
+        return res.status(400).json({ success: false, error: 'File resolution does not match selected quality' });
+      }
+    } finally { input.dispose(); }
     const ext = path.extname(item.storedName || '');
     const baseName = path.basename(item.storedName || item.id, ext);
     const name = `qualities/${baseName}_${quality}.mp4`;
