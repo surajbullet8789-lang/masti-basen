@@ -22,6 +22,13 @@ export async function encodeVideoQualities(
 
   const eligible = REAL_QUALITIES.filter(q => qualityDimensions(width, height, q));
   if (!eligible.length) throw new Error('Original video 260p se chhota hai; asli higher quality nahi ban sakti.');
+  const missing = eligible.filter(q => !existing.includes(q));
+  const firstDimensions = missing[0] ? qualityDimensions(width, height, missing[0]) : null;
+  if (firstDimensions && !(await canEncodeVideo('avc', firstDimensions))) {
+    const { encodeWithWasm } = await import('./wasmVideoEncoding');
+    await encodeWithWasm(source, width, height, missing, save, onProgress);
+    return { sourceShortSide: Math.min(width, height), qualities: eligible };
+  }
   for (const quality of eligible) {
     if (existing.includes(quality)) continue;
     const dimensions = qualityDimensions(width, height, quality);
