@@ -1,6 +1,20 @@
 @import "tailwindcss" source(none);
 @source "../src/legacy-app";
 @source "../src/routes";
+@source "../src/components/ui";
+
+@theme {
+  --color-background: #020617;
+  --color-foreground: #f1f5f9;
+  --color-primary: #a855f7;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #1e293b;
+  --color-secondary-foreground: #f1f5f9;
+  --color-accent: #334155;
+  --color-accent-foreground: #f1f5f9;
+  --color-input: #475569;
+  --color-ring: #a855f7;
+}
 
 @layer base {
   html, body {

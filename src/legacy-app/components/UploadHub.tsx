@@ -41,6 +41,8 @@ interface UploadQueueItem {
   width?: number;
   height?: number;
   qualityBadge?: string;
+  qualityProgress?: string;
+  qualityError?: string;
   posterFile?: File;
   posterPreviewUrl?: string;
   posterUrl?: string;
@@ -283,10 +285,22 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
         );
 
         if (result.success) {
-          const uploadedUrl = Array.isArray(result.data) ? result.data[0]?.fileUrl : result.data?.fileUrl;
+          const uploaded = Array.isArray(result.data) ? result.data[0] : result.data;
+          const uploadedUrl = uploaded?.fileUrl;
+          if (item.mediaType === 'video' && uploaded?.id) {
+            try {
+              await api.generateQualities(uploaded, item.file, ({ quality, percent }) => {
+                setQueue(prev => prev.map(q => q.id === item.id ? { ...q, qualityProgress: `${quality} ban rahi hai ${percent}%`, progress: percent } : q));
+              });
+            } catch (error: any) {
+              setQueue(prev => prev.map(q => q.id === item.id ? { ...q, qualityError: error.message } : q));
+              showToast('error', 'Original saved — qualities incomplete', error.message);
+            }
+          }
           setQueue(prev => prev.map(q => q.id === item.id ? {
             ...q,
             status: 'completed',
+            qualityProgress: undefined,
             progress: 100,
             uploadedUrl
           } : q));
@@ -659,8 +673,8 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                     <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1 font-medium">
                       <span>
                         {item.status === 'pending' && 'Ready to upload'}
-                        {item.status === 'uploading' && `Uploading... ${item.progress}%`}
-                        {item.status === 'completed' && 'Uploaded to Masti Bash Cloud'}
+                        {item.status === 'uploading' && (item.qualityProgress || `Uploading... ${item.progress}%`)}
+                        {item.status === 'completed' && (item.qualityError || 'Uploaded to Masti Bash Cloud')}
                         {item.status === 'error' && (item.error || 'Failed')}
                       </span>
                       <div className="flex items-center gap-2">

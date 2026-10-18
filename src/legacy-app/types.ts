@@ -113,6 +113,11 @@ export interface MediaFile {
   savedBy?: string[];
   qualities?: VideoQualityOption[];
   qualityUrls?: Record<string, string>;
+  qualityFiles?: Record<string, string>;
+  qualitySizes?: Record<string, number>;
+  availableQualities?: string[];
+  qualityStatus?: 'ready' | 'failed';
+  sourceShortSide?: number;
   createdAt: string;
   updatedAt: string;
 }

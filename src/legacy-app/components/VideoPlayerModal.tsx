@@ -6,6 +6,7 @@ import { formatBytes, formatDate, resolveMediaUrl, api } from '../services/api.j
 import { useAuth } from '../context/AuthContext.js';
 import { CommentsDrawer } from './CommentsDrawer.js';
 import { RichCaption } from './RichCaption.js';
+import { Button } from '@/components/ui/button';
 import {
   X,
   Play,
@@ -128,6 +129,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     }
   }, [selectedQuality]);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [encodingProgress, setEncodingProgress] = useState<string | null>(null);
   const targetSeekTimeRef = useRef<number | null>(null);
   const wasPlayingRef = useRef<boolean>(false);
 
@@ -177,7 +179,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     ? (() => {
         let qToUse = selectedQuality;
         if (selectedQuality === 'auto') {
-          qToUse = detectedSpeedQuality; // Instagram-style automatic adaptation to network speed
+          qToUse = activeItem.qualityUrls?.[detectedSpeedQuality] ? detectedSpeedQuality : 'auto';
         }
         if (qToUse === 'high') {
           return activeItem.qualityUrls?.['1080p'] || activeItem.qualityUrls?.['720p'] || activeItem.qualityUrls?.['high'] || `${streamUrl}?quality=1080p`;
@@ -188,7 +190,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         if (qToUse === 'medium') {
           return activeItem.qualityUrls?.['460p'] || activeItem.qualityUrls?.['medium'] || `${streamUrl}?quality=460p`;
         }
-        return activeItem.qualityUrls?.[qToUse] || `${streamUrl}?quality=${qToUse}`;
+        return activeItem.qualityUrls?.[qToUse] || `${streamUrl}?quality=auto`;
       })()
     : '';
 
@@ -479,6 +481,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   };
 
   const handleQualityChange = (newQuality: VideoQualityLevel | 'auto') => {
+    if (newQuality !== 'auto' && !activeItem?.qualityUrls?.[newQuality]) {
+      showToast('info', 'Quality not ready', `${newQuality} ki asli file abhi nahi bani; original chal raha hai.`);
+      return;
+    }
     if (newQuality === selectedQuality) {
       setShowQualityMenu(false);
       return;
@@ -512,7 +518,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       'auto': '⚡ Auto Quality (Adaptive Source)'
     };
 
-    showToast('success', 'Video Quality Updated', `Now playing: ${qualityNames[newQuality] || newQuality}`);
+    showToast('info', 'Video Quality Selected', `Selected: ${qualityNames[newQuality] || newQuality}`);
   };
 
   const handleRetry = () => {
@@ -1211,7 +1217,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   <span>Quality & Resolution (कम / ज्यादा)</span>
                 </div>
                 <span className="px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-200 text-[10px] font-mono border border-purple-700/40 uppercase">
-                  {selectedQuality === 'auto' ? 'Auto Stream' : selectedQuality}
+                  {selectedQuality === 'auto' ? 'Auto Stream' : activeItem.qualityUrls?.[selectedQuality] ? selectedQuality : 'Original'}
                 </span>
               </div>
 
@@ -1224,21 +1230,40 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   { q: '360p', label: '360p', res: 'Saver' },
                   { q: '260p', label: '260p', res: 'Super Saver' }
                 ].map((item) => (
-                  <button
+                  <Button
                     key={item.q}
                     type="button"
+                    variant="outline"
                     onClick={() => handleQualityChange(item.q as any)}
-                    className={`py-1.5 px-2 rounded-lg text-center transition-all border flex flex-col items-center justify-center ${
-                      selectedQuality === item.q
-                        ? 'bg-purple-600 text-white border-purple-400 font-bold shadow-sm shadow-purple-900/40'
-                        : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800 hover:border-slate-700'
-                    }`}
+                    className="h-12 px-2 text-center flex flex-col items-center justify-center"
                   >
                     <span className="text-xs font-bold leading-tight">{item.label}</span>
-                    <span className="text-[9px] text-slate-400 leading-tight mt-0.5">{item.res}</span>
-                  </button>
+                    <span className="text-[9px] leading-tight mt-0.5">{item.q === 'auto' ? 'Original / Auto' : activeItem.qualityUrls?.[item.q] ? 'Ready' : 'Not ready'}</span>
+                  </Button>
                 ))}
               </div>
+
+              {(user?.role === 'admin' || user?.id === activeItem.userId) && (
+                <Button variant="outline" size="sm" disabled={!!encodingProgress} className="w-full" onClick={async () => {
+                  const id = activeItem.id;
+                  setEncodingProgress('Original video download ho raha hai…');
+                  try {
+                    const updated = await api.generateQualities(activeItem, undefined, ({ quality, percent }) => {
+                      setEncodingProgress(`${quality} ban rahi hai ${percent}%`);
+                    });
+                    setCurrentMedia(previous => previous?.id === id ? updated : previous);
+                    onMediaUpdated?.(updated);
+                    showToast('success', 'Real qualities ready', 'Original resolution tak ki alag MP4 files save ho gayi hain.');
+                  } catch (error: any) {
+                    showToast('error', 'Quality generation incomplete', error.message);
+                    const refreshed = await api.getMediaById(id).catch(() => null);
+                    if (refreshed?.success) setCurrentMedia(previous => previous?.id === id ? refreshed.data : previous);
+                  } finally { setEncodingProgress(null); }
+                }}>
+                  <RefreshCw className={encodingProgress ? 'animate-spin' : ''} />
+                  {encodingProgress || 'Asli qualities banao / retry'}
+                </Button>
+              )}
 
               <div className="pt-1 flex items-center justify-between text-[11px] text-slate-400">
                 <span>Active quality stream:</span>

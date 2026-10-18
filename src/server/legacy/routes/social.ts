@@ -427,7 +427,7 @@ router.get(['/bookmarks/:email', '/saves/:email'], (req: Request, res: Response)
 
     const rawSaves = db.getUserSaves(targetUserId);
     const enrichedBookmarks = rawSaves.map(item => {
-      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height);
+      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
       const creator = db.findUserById(item.userId) || db.findUserByEmail(item.userEmail || '');
       const creatorName = creator?.name || item.userName || 'Masti Creator';
       const creatorAvatar = (creator as any)?.avatarUrl || item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(creatorName)}`;
