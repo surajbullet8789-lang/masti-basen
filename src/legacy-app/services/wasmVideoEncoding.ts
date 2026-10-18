@@ -7,8 +7,7 @@ export async function encodeWithWasm(
   save: (quality: RealQuality, blob: Blob) => Promise<void>,
   progress?: (state: { quality: RealQuality; percent: number }) => void,
 ) {
-  const moduleUrl = '/video-encoder/classes.js';
-  const { FFmpeg } = await import(/* @vite-ignore */ moduleUrl);
+  const { FFmpeg } = await import('@ffmpeg/ffmpeg');
   const ffmpeg = new FFmpeg();
   let current = qualities[0];
   ffmpeg.on('progress', ({ progress: p }: { progress: number }) => {
@@ -35,6 +34,7 @@ export async function encodeWithWasm(
       ]);
       if (code !== 0) throw new Error(`${quality} convert nahi hui; original surakshit hai. Chhoti video se dobara koshish karein.`);
       const data = await ffmpeg.readFile(name);
+      if (typeof data === 'string') throw new Error('Encoded video data missing');
       const blob = new Blob([new Uint8Array(data)], { type: 'video/mp4' });
       await save(quality, blob);
       await ffmpeg.deleteFile(name);
