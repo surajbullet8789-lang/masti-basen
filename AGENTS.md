@@ -13,3 +13,4 @@
 - Persist separately encoded MP4 variants through the existing owner/admin upload endpoint and verify MP4 dimensions before accepting them; selected resolutions must never silently serve the original.
 - Build all feed/search/bookmark quality options from persisted qualityFiles, not theoretical presets; every advertised quality must have a saved file.
 - Restore player quality preferences only when a saved stream exists for that video; otherwise explicitly select Auto so the label matches playback.
+- Keep original-upload and quality-generation failures distinct in the upload queue; retry quality-only failures against the saved media after refreshing persisted variants to avoid duplicate originals.
