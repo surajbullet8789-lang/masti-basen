@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { useState, useRef } from 'react';
 import { api, formatBytes } from '../services/api.js';
+import { isUploadRetryable, uploadCompletionStatus } from '../utils/uploadState';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';
 import { 
@@ -34,7 +35,8 @@ interface UploadQueueItem {
   previewUrl: string;
   mediaType: 'image' | 'video' | 'audio';
   progress: number;
-  status: 'pending' | 'uploading' | 'completed' | 'error';
+  status: 'pending' | 'uploading' | 'completed' | 'error' | 'quality_failed';
+  uploadedMedia?: any;
   error?: string;
   uploadedUrl?: string;
   duration?: number;
@@ -218,14 +220,30 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
       return;
     }
 
-    const pendingItems = queue.filter(item => item.status === 'pending' || item.status === 'error');
+    const pendingItems = queue.filter(item => isUploadRetryable(item.status));
     if (pendingItems.length === 0) return;
 
     setIsUploading(true);
+    let hadFailure = false;
 
     // Upload items sequentially or in small parallel batches with real progress
     for (const item of pendingItems) {
       setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'uploading', progress: 10 } : q));
+
+      if (item.status === 'quality_failed' && item.uploadedMedia) {
+        try {
+          const refreshed = await api.getMediaById(item.uploadedMedia.id);
+          if (!refreshed.success || !refreshed.data) throw new Error(refreshed.error || 'Saved video nahi mili.');
+          await api.generateQualities(refreshed.data, item.file, ({ quality, percent }) => {
+            setQueue(prev => prev.map(q => q.id === item.id ? { ...q, qualityProgress: `${quality} ban rahi hai ${percent}%`, progress: percent } : q));
+          });
+          setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'completed', qualityError: undefined, qualityProgress: undefined, progress: 100 } : q));
+        } catch (err: any) {
+          hadFailure = true;
+          setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'quality_failed', qualityError: err.message || 'Quality generation failed', qualityProgress: undefined } : q));
+        }
+        continue;
+      }
 
       let posterUrlToAttach = item.posterUrl;
 
@@ -287,24 +305,29 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
         if (result.success) {
           const uploaded = Array.isArray(result.data) ? result.data[0] : result.data;
           const uploadedUrl = uploaded?.fileUrl;
+          let qualityError: string | undefined;
           if (item.mediaType === 'video' && uploaded?.id) {
             try {
               await api.generateQualities(uploaded, item.file, ({ quality, percent }) => {
                 setQueue(prev => prev.map(q => q.id === item.id ? { ...q, qualityProgress: `${quality} ban rahi hai ${percent}%`, progress: percent } : q));
               });
             } catch (error: any) {
-              setQueue(prev => prev.map(q => q.id === item.id ? { ...q, qualityError: error.message } : q));
-              showToast('error', 'Original saved — qualities incomplete', error.message);
+              qualityError = error.message || 'Quality generation failed';
+              hadFailure = true;
+              showToast('error', 'Original saved — qualities incomplete', qualityError);
             }
           }
           setQueue(prev => prev.map(q => q.id === item.id ? {
             ...q,
-            status: 'completed',
+            status: uploadCompletionStatus(qualityError),
+            qualityError,
+            uploadedMedia: uploaded,
             qualityProgress: undefined,
             progress: 100,
             uploadedUrl
           } : q));
         } else {
+          hadFailure = true;
           setQueue(prev => prev.map(q => q.id === item.id ? {
             ...q,
             status: 'error',
@@ -312,6 +335,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
           } : q));
         }
       } catch (err: any) {
+        hadFailure = true;
         setQueue(prev => prev.map(q => q.id === item.id ? {
           ...q,
           status: 'error',
@@ -321,7 +345,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
     }
 
     setIsUploading(false);
-    showToast('success', 'Upload Processing Complete', 'Uploaded media files are now available on Masti Bash Cloud CDN.');
+    showToast(hadFailure ? 'error' : 'success', hadFailure ? 'Upload incomplete' : 'Upload Processing Complete', hadFailure ? 'Kuchh files ya qualities adhuri hain. Dobara koshish karein; saved original surakshit hai.' : 'Uploaded media files are now available on Masti Bash Cloud CDN.');
     if (onUploadComplete) {
       onUploadComplete();
     }
@@ -662,7 +686,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                         className={`h-full transition-all duration-300 ${
                           item.status === 'completed'
                             ? 'bg-emerald-500'
-                            : item.status === 'error'
+                            : item.status === 'error' || item.status === 'quality_failed'
                             ? 'bg-rose-500'
                             : 'bg-gradient-to-r from-indigo-500 to-cyan-400'
                         }`}
@@ -675,6 +699,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                         {item.status === 'pending' && 'Ready to upload'}
                         {item.status === 'uploading' && (item.qualityProgress || `Uploading... ${item.progress}%`)}
                         {item.status === 'completed' && (item.qualityError || 'Uploaded to Masti Bash Cloud')}
+                        {item.status === 'quality_failed' && `Original saved — qualities incomplete: ${item.qualityError || 'Retry required'}`}
                         {item.status === 'error' && (item.error || 'Failed')}
                       </span>
                       <div className="flex items-center gap-2">
@@ -724,7 +749,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                         <CheckCircle2 className="w-4 h-4" />
                       </div>
                     )}
-                    {item.status === 'error' && (
+                    {(item.status === 'error' || item.status === 'quality_failed') && (
                       <div className="p-1 rounded-lg bg-rose-950/60 text-rose-400 border border-rose-800/40" title={item.error}>
                         <AlertCircle className="w-4 h-4" />
                       </div>
@@ -857,7 +882,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
             <button
               type="button"
               onClick={startUpload}
-              disabled={isUploading || queue.filter(q => q.status === 'pending').length === 0}
+              disabled={isUploading || !queue.some(q => isUploadRetryable(q.status))}
               className="w-full py-3.5 px-6 bg-gradient-to-r from-indigo-600 via-indigo-500 to-cyan-500 hover:from-indigo-500 hover:to-cyan-400 text-white font-bold text-sm rounded-xl shadow-xl shadow-indigo-600/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {isUploading ? (
@@ -868,7 +893,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
               ) : (
                 <>
                   <UploadCloud className="w-5 h-5" />
-                  <span>Start Upload ({queue.filter(q => q.status === 'pending').length} items)</span>
+                  <span>Start Upload / Retry ({queue.filter(q => isUploadRetryable(q.status)).length} items)</span>
                 </>
               )}
             </button>
