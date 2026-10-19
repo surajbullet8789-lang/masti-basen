@@ -12,3 +12,4 @@
 - Encode video variants within browser event handlers using dynamically imported Mediabunny, falling back to a single-threaded app-hosted FFmpeg WASM worker when native browser encoding is unavailable; the hosted server cannot run native encoders.
 - Persist separately encoded MP4 variants through the existing owner/admin upload endpoint and verify MP4 dimensions before accepting them; selected resolutions must never silently serve the original.
 - Build all feed/search/bookmark quality options from persisted qualityFiles, not theoretical presets; every advertised quality must have a saved file.
+- Restore player quality preferences only when a saved stream exists for that video; otherwise explicitly select Auto so the label matches playback.
