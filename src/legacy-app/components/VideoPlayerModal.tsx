@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext.js';
 import { CommentsDrawer } from './CommentsDrawer.js';
 import { RichCaption } from './RichCaption.js';
 import { Button } from '@/components/ui/button';
+import { restorePlaybackQuality } from '../utils/playbackQuality';
 import {
   X,
   Play,
@@ -96,13 +97,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
 
   // Video Quality Control State (Low, High, Medium, Auto, 260p, 360p, 460p, 720p, 1080p)
-  const [selectedQuality, setSelectedQuality] = useState<VideoQualityLevel | 'auto'>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('masti_preferred_video_quality') as VideoQualityLevel | null;
-      if (saved) return saved;
-    }
-    return 'auto';
-  });
+  const [selectedQuality, setSelectedQuality] = useState<VideoQualityLevel | 'auto'>('auto');
 
   // Instagram / YouTube style Smart Auto Network Speed detection
   const [detectedSpeedQuality, setDetectedSpeedQuality] = useState<'1080p' | '720p' | '460p' | '360p'>('720p');
@@ -181,23 +176,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         if (selectedQuality === 'auto') {
           qToUse = activeItem.qualityUrls?.[detectedSpeedQuality] ? detectedSpeedQuality : 'auto';
         }
-        if (qToUse === 'high') {
-          return activeItem.qualityUrls?.['1080p'] || activeItem.qualityUrls?.['720p'] || activeItem.qualityUrls?.['high'] || `${streamUrl}?quality=1080p`;
-        }
-        if (qToUse === 'low') {
-          return activeItem.qualityUrls?.['360p'] || activeItem.qualityUrls?.['low'] || activeItem.qualityUrls?.['260p'] || `${streamUrl}?quality=360p`;
-        }
-        if (qToUse === 'medium') {
-          return activeItem.qualityUrls?.['460p'] || activeItem.qualityUrls?.['medium'] || `${streamUrl}?quality=460p`;
-        }
-        return activeItem.qualityUrls?.[qToUse] || `${streamUrl}?quality=auto`;
+        return activeItem.qualityUrls?.[qToUse] || `${streamUrl}?quality=${encodeURIComponent(qToUse)}`;
       })()
     : '';
 
   useEffect(() => {
     // Preserve user preferred quality if set
     const saved = typeof window !== 'undefined' ? (localStorage.getItem('masti_preferred_video_quality') as VideoQualityLevel | null) : null;
-    setSelectedQuality(saved || 'auto');
+    setSelectedQuality(restorePlaybackQuality(saved, media?.qualityUrls));
+    if (saved && saved !== 'auto' && !media?.qualityUrls?.[saved]) {
+      showToast('info', 'Auto quality selected', `${saved} ki file is video mein nahi hai; Auto select hua hai.`);
+    }
     setShowQualityMenu(false);
     targetSeekTimeRef.current = null;
   }, [media?.id]);
@@ -482,7 +471,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const handleQualityChange = (newQuality: VideoQualityLevel | 'auto') => {
     if (newQuality !== 'auto' && !activeItem?.qualityUrls?.[newQuality]) {
-      showToast('info', 'Quality not ready', `${newQuality} ki asli file abhi nahi bani; original chal raha hai.`);
+      showToast('info', 'Quality not ready', `${newQuality} ki asli file abhi nahi bani; chalti quality nahi badli.`);
       return;
     }
     if (newQuality === selectedQuality) {
@@ -673,11 +662,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               </div>
               {w > 0 && h > 0 && (
                 <div className="px-2 py-1 rounded-lg bg-slate-950/80 backdrop-blur-md border border-slate-800 text-[10px] font-mono text-slate-300">
-                  {selectedQuality === '1080p' ? '1920×1080' :
-                   selectedQuality === '720p' ? '1280×720' :
-                   selectedQuality === '460p' ? '854×460' :
-                   selectedQuality === '360p' ? '640×360' :
-                   selectedQuality === '260p' ? '426×260' : `${w}×${h}`}
+                  {`${w}×${h}`}
                 </div>
               )}
             </div>
