@@ -662,11 +662,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               </div>
               {w > 0 && h > 0 && (
                 <div className="px-2 py-1 rounded-lg bg-slate-950/80 backdrop-blur-md border border-slate-800 text-[10px] font-mono text-slate-300">
-                  {selectedQuality === '1080p' ? '1920×1080' :
-                   selectedQuality === '720p' ? '1280×720' :
-                   selectedQuality === '460p' ? '854×460' :
-                   selectedQuality === '360p' ? '640×360' :
-                   selectedQuality === '260p' ? '426×260' : `${w}×${h}`}
+                  {`${w}×${h}`}
                 </div>
               )}
             </div>
