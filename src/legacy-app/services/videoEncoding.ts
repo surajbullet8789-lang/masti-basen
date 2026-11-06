@@ -42,7 +42,7 @@ export async function encodeVideoQualities(
       const output = new Output({ format: new Mp4OutputFormat(), target });
       const conversion = await Conversion.init({
         input, output, tracks: 'primary',
-        video: { ...dimensions, codec: 'avc', forceTranscode: true, allowTransformationMetadata: false, keyFrameInterval: 2 },
+        video: { ...dimensions, fit: 'contain', codec: 'avc', forceTranscode: true, allowTransformationMetadata: false, keyFrameInterval: 2 },
         // Let the converter preserve/remux compatible audio or encode a supported MP4 codec.
       });
       if (!conversion.isValid || conversion.discardedTracks.length) {
