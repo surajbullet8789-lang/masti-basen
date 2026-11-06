@@ -1,4 +1,5 @@
 # Tasks
+- [x] Replace technical “no quality file” playback errors with clear Hindi wording; confirmed the 392×745 preview renders and the health endpoint responds.
 - [x] Show failed quality generation as incomplete and retry against the saved video without uploading a duplicate original.
 - [ ] Verify Masti Video uploads persist in Masti Base and return through the feed. Blocked: the connected Masti Video app and its upload flow are not available for end-to-end verification.
 - [x] Finish in-app browser encoding and persistence of real 260p, 360p, 460p, 720p and 1080p MP4 files. Authenticated UI upload produced five files; selected stream URLs returned exact dimensions and every file decoded successfully.

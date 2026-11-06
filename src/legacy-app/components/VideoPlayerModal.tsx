@@ -471,7 +471,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const handleQualityChange = (newQuality: VideoQualityLevel | 'auto') => {
     if (newQuality !== 'auto' && !activeItem?.qualityUrls?.[newQuality]) {
-      showToast('info', 'Quality not ready', `${newQuality} ki asli file abhi nahi bani; chalti quality nahi badli.`);
+      showToast('info', 'Yeh quality abhi tayyar nahi', `${newQuality} ki alag video file abhi nahi bani, isliye video ki chalti quality nahi badli. Owner ya admin “Asli qualities banao / retry” dabakar ise bana sakte hain.`);
       return;
     }
     if (newQuality === selectedQuality) {
@@ -1223,7 +1223,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                     className="h-12 px-2 text-center flex flex-col items-center justify-center"
                   >
                     <span className="text-xs font-bold leading-tight">{item.label}</span>
-                    <span className="text-[9px] leading-tight mt-0.5">{item.q === 'auto' ? 'Original / Auto' : activeItem.qualityUrls?.[item.q] ? 'Ready' : 'Not ready'}</span>
+                    <span className="text-[9px] leading-tight mt-0.5">{item.q === 'auto' ? 'Original / Auto' : activeItem.qualityUrls?.[item.q] ? 'Taiyar' : 'Abhi nahi bani'}</span>
                   </Button>
                 ))}
               </div>
