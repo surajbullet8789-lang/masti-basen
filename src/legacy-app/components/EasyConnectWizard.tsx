@@ -59,6 +59,17 @@ export const loginOrSyncUserWithEmail = async (email, name, avatarUrl = '') => {
   throw new Error(response.data.error || 'Authentication failed');
 };
 
+/** Call immediately after Masti Video saves an edited profile. */
+export const updateMyProfile = async ({ name, username, avatarUrl, bio }) => {
+  if (!currentUserToken) throw new Error('Sign in to Masti Base before syncing your profile');
+  const response = await axios.put(
+    `${MASTI_BASH_API_URL}/api/videos/social/profile/me`,
+    { name, username, avatarUrl, bio },
+    { headers: { Authorization: `Bearer ${currentUserToken}`, 'Content-Type': 'application/json' } }
+  );
+  return response.data.user; // Same permanent Masti Base ID, with the latest profile fields
+};
+
 /**
  * 2. GET FULL 360° SYNCED DATA FOR LOGGED-IN USER
  * Returns: User ID, DP, Notifications, Likes, Comments, Shares,
@@ -253,6 +264,12 @@ export const requestUpiPayout = async (userId, amount, upiId) => {
 3. AUTHENTICATION:
 Send 'x-api-key: ${apiKey}' in all request headers (or 'Authorization: Bearer <Firebase_ID_Token>').
 
+PROFILE EDIT SYNC (call this immediately after a user's profile is saved in Masti Video):
+PUT ${currentBaseUrl}/api/videos/social/profile/me
+Headers: Authorization: Bearer <that signed-in user's Masti Base/Firebase token>
+JSON body: { "name": "...", "username": "...", "avatarUrl": "...", "bio": "..." }
+Do not send a userId in the body; the signed-in account determines the permanent Masti Base user ID. Use response.user.id as that ID.
+
 4. UI DATA BINDING & ACTIONS:
 - Creator DP: item.profile.avatarUrl
 - Creator Name: item.profile.name (@item.profile.username)
@@ -383,6 +400,31 @@ class MastiApi {
     }
     return null;
   }
+
+  // Call after saving the profile in Masti Video; use the signed-in user's token, not the shared API key.
+  static Future<Map<String, dynamic>> updateMyProfile({
+    required String name,
+    required String username,
+    required String avatarUrl,
+    String bio = '',
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    final token = await user?.getIdToken();
+    if (token == null) throw StateError('Sign in before syncing your profile');
+    final response = await http.put(
+      Uri.parse('$baseUrl/api/videos/social/profile/me'),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: jsonEncode({'name': name, 'username': username, 'avatarUrl': avatarUrl, 'bio': bio}),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Profile sync failed: HTTP 4{response.statusCode}');
+    }
+    return jsonDecode(response.body)['user'];
+  }
 }
 `;
 
@@ -397,8 +439,10 @@ import com.google.firebase.auth.FirebaseAuth
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 
 object MastiApi {
     const val BASE_URL = "${currentBaseUrl}"
@@ -453,6 +497,29 @@ object MastiApi {
                 onError(e.message ?: "Upload failed")
             }
         })
+    }
+
+    // Call after saving the profile in Masti Video; the signed-in Firebase user selects the same account.
+    fun updateMyProfile(name: String, username: String, avatarUrl: String, bio: String = "", onResult: (String?) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user == null) { onResult("Sign in before syncing your profile"); return }
+        user.getIdToken(false).addOnSuccessListener { result ->
+            val token = result.token
+            if (token == null) { onResult("Could not get the signed-in user's token"); return@addOnSuccessListener }
+            val payload = JSONObject().put("name", name).put("username", username).put("avatarUrl", avatarUrl).put("bio", bio)
+            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+            val request = Request.Builder()
+                .url("$BASE_URL/api/videos/social/profile/me")
+                .header("Authorization", "Bearer $token")
+                .put(body)
+                .build()
+            client.newCall(request).enqueue(object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    onResult(if (response.isSuccessful) response.body?.string() else "HTTP 4{response.code}")
+                }
+                override fun onFailure(call: Call, e: IOException) { onResult(e.message ?: "Profile sync failed") }
+            })
+        }.addOnFailureListener { error -> onResult(error.message ?: "Profile sync failed") }
     }
 
     // 3. Like Video
@@ -524,6 +591,21 @@ export const MastiApi = {
     const headers = await getHeaders();
     const res = await fetch(\`\${BASE_URL}/api/videos/social/profile/me\`, { headers });
     return res.json();
+  },
+
+  // Call after Masti Video saves the profile. Omitting the shared API key keeps the update tied to this signed-in user.
+  updateMyProfile: async ({ name, username, avatarUrl, bio = '' }) => {
+    const user = auth().currentUser;
+    if (!user) throw new Error('Sign in before syncing your profile');
+    const token = await user.getIdToken();
+    const res = await fetch(`${BASE_URL}/api/videos/social/profile/me`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, username, avatarUrl, bio }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Profile sync failed');
+    return json.user;
   }
 };
 `;
@@ -541,6 +623,12 @@ curl -X POST "${currentBaseUrl}/api/videos/social/videos/med_video1/comments" \\
   -H "x-api-key: ${apiKey}" \\
   -H "Content-Type: application/json" \\
   -d '{"text": "Bhai mast video hai! 🔥"}'
+
+# 4. Sync a profile edit using the signed-in user's token (never a shared API key)
+curl -X PUT "${currentBaseUrl}/api/videos/social/profile/me" \\
+  -H "Authorization: Bearer $MASTI_USER_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name":"Masti Creator","username":"masti_creator","avatarUrl":"https://example.com/dp.jpg","bio":""}'
 `;
 
   // Sample or live video item

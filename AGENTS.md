@@ -15,3 +15,4 @@
 - Restore player quality preferences only when a saved stream exists for that video; otherwise explicitly select Auto so the label matches playback.
 - Keep original-upload and quality-generation failures distinct in the upload queue; retry quality-only failures against the saved media after refreshing persisted variants to avoid duplicate originals.
 - Invoke the legacy API and uploads handlers through `createServerOnlyFn`, because TanStack route modules are also included in the client route graph and must not pull server-only code into browser bundles.
+- Route self-profile updates must use the authenticated user ID and an explicit profile-field allowlist, never a caller-supplied target ID.

@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
 import { buildQualityOptions } from '../services/videoQuality';
+import { updateOwnProfile } from '../services/profileSync';
 
 const router = Router();
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -381,17 +382,7 @@ router.get('/social/profile/me', authenticate, (req: AuthenticatedRequest, res: 
 // PUT /api/videos/social/profile/me - Update user profile
 router.put('/social/profile/me', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { name, username, avatarUrl, bio, phoneNumber, privacySettings, notificationSettings } = req.body;
-
-    const updated = db.updateUserProfile(req.user!.id, {
-      name,
-      username,
-      avatarUrl,
-      bio,
-      phoneNumber,
-      privacySettings,
-      notificationSettings
-    });
+    const updated = updateOwnProfile(db, req.user!.id, req.body);
 
     if (!updated) {
       return res.status(404).json({ success: false, error: 'User not found' });
