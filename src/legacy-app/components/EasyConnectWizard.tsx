@@ -63,9 +63,9 @@ export const loginOrSyncUserWithEmail = async (email, name, avatarUrl = '') => {
 export const updateMyProfile = async ({ name, username, avatarUrl, bio }) => {
   if (!currentUserToken) throw new Error('Sign in to Masti Base before syncing your profile');
   const response = await axios.put(
-    `${MASTI_BASH_API_URL}/api/videos/social/profile/me`,
+    \`\${MASTI_BASH_API_URL}/api/videos/social/profile/me\`,
     { name, username, avatarUrl, bio },
-    { headers: { Authorization: `Bearer ${currentUserToken}`, 'Content-Type': 'application/json' } }
+    { headers: { Authorization: \`Bearer \${currentUserToken}\`, 'Content-Type': 'application/json' } }
   );
   return response.data.user; // Same permanent Masti Base ID, with the latest profile fields
 };
@@ -598,9 +598,9 @@ export const MastiApi = {
     const user = auth().currentUser;
     if (!user) throw new Error('Sign in before syncing your profile');
     const token = await user.getIdToken();
-    const res = await fetch(`${BASE_URL}/api/videos/social/profile/me`, {
+    const res = await fetch(\`\${BASE_URL}/api/videos/social/profile/me\`, {
       method: 'PUT',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: \`Bearer \${token}\`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, username, avatarUrl, bio }),
     });
     const json = await res.json();

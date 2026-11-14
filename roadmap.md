@@ -6,3 +6,4 @@
 - [x] Finish in-app browser encoding and persistence of real 260p, 360p, 460p, 720p and 1080p MP4 files. Authenticated UI upload produced five files; selected stream URLs returned exact dimensions and every file decoded successfully.
 - [x] Verify moving playback in a browser with H.264 support. Done 2026-11-04: in the real player, clicking 260p/360p/460p/720p/1080p loaded the matching stream URL and the video element decoded exactly 462x260, 640x360, 818x460, 1280x720, 1920x1080; 260p playback advanced to t=2.47s with no error.
 - [x] Keep video quality processing within Masti Base; do not add an external service. No external service added; no fake quality implementation introduced.
+- [x] Keep likes, comments, shares, saves, follows, and following records after reopening; verified serialization and reload for each action. Existing stored state also contains saved social-action records.
