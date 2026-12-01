@@ -186,8 +186,8 @@ class Database {
     this.purgeAllFakeUsersAndMedia();
     if (!Array.isArray(this.data.payouts)) {
       this.data.payouts = [];
+      this.persist();
     }
-    this.persist();
   }
 
   private seedInitialData() {
@@ -236,8 +236,18 @@ class Database {
   }
 
   purgeAllFakeUsersAndMedia(): { removedUsers: number; remainingUsers: number; removedMedia: number } {
-    const fakeEmailSuffix = '@mastibash.io';
-    const fakeEmailSuffix2 = '@mastiapp.io';
+    const fakeEmails = new Set([
+      'admin@mastibash.io',
+      'creator@mastibash.io',
+      'djrohit@mastibash.io',
+      'pawan@mastibash.io',
+      'comedy@mastibash.io',
+      'tech@mastibash.io',
+      'rohit@mastiapp.io',
+      'priya@mastiapp.io',
+      'deepak@mastiapp.io',
+      'amit@mastiapp.io'
+    ]);
     const fakeIds = [
       'usr_admin',
       'usr_creator',
@@ -249,19 +259,27 @@ class Database {
       'usr_rohit_masti',
       'usr_priya_dance',
       'usr_deepak_vlogs',
-      'usr_amit_comedy'
+      'usr_amit_comedy',
+      'usr_sample_rahul'
     ];
 
     const initialUserCount = this.data.users.length;
     const initialMediaCount = this.data.media_files.length;
+    const removedFakeUserIds = new Set<string>();
+    let changed = false;
 
-    // Filter out fake users
+    // Filter out ONLY the explicitly seeded fake demo users (preserve all real Masti Video App users)
     this.data.users = this.data.users.filter(u => {
-      if (fakeIds.some(id => u.id === id || u.id.startsWith(id))) return false;
-      if (u.email && u.email.toLowerCase().endsWith(fakeEmailSuffix)) return false;
-      if (u.email && u.email.toLowerCase().endsWith(fakeEmailSuffix2)) return false;
+      const emailLower = (u.email || '').toLowerCase();
+      const isFakeId = fakeIds.some(id => u.id === id || u.id.startsWith(id));
+      const isFakeEmail = fakeEmails.has(emailLower);
+      if (isFakeId || isFakeEmail) {
+        if (u.id) removedFakeUserIds.add(u.id);
+        return false;
+      }
       return true;
     });
+    if (this.data.users.length !== initialUserCount) changed = true;
 
     // Ensure primary owner exists
     const ownerExists = this.data.users.find(u => u.email.toLowerCase() === 'rajkalikumar8789@gmail.com');
@@ -290,51 +308,77 @@ class Database {
         createdAt: new Date().toISOString(),
         lastUsedAt: new Date().toISOString()
       });
+      changed = true;
     }
 
-    const validUserIds = new Set(this.data.users.map(u => u.id));
+    const removedFakeMediaIds = new Set<string>();
 
-    // Filter out sample media or media belonging to deleted fake users
+    // Filter out ONLY seeded sample media or media belonging to removed fake users
     this.data.media_files = this.data.media_files.filter(m => {
-      if (m.storedName && m.storedName.startsWith('sample_')) return false;
-      if (m.originalName && (
-        m.originalName.includes('sample_') || 
-        m.originalName.includes('masti_cinema_intro_4k') ||
-        m.originalName.includes('nature_wildlife_teaser') ||
-        m.originalName.includes('cyberpunk_neon_banner') ||
-        m.originalName.includes('mountain_sunset_backdrop') ||
-        m.originalName.includes('mobile_app_hero_poster')
-      )) {
-        return false;
-      }
-      if (m.userId && !validUserIds.has(m.userId) && m.userId.startsWith('usr_')) {
+      const isSampleFile = Boolean(m.storedName && m.storedName.startsWith('sample_')) ||
+        Boolean(m.originalName && (
+          m.originalName.includes('sample_') ||
+          m.originalName.includes('masti_cinema_intro_4k') ||
+          m.originalName.includes('nature_wildlife_teaser') ||
+          m.originalName.includes('cyberpunk_neon_banner') ||
+          m.originalName.includes('mountain_sunset_backdrop') ||
+          m.originalName.includes('mobile_app_hero_poster')
+        ));
+      const isRemovedFakeOwner = Boolean(m.userId && removedFakeUserIds.has(m.userId));
+      if (isSampleFile || isRemovedFakeOwner) {
+        if (m.id) removedFakeMediaIds.add(m.id);
         return false;
       }
       return true;
     });
+    if (this.data.media_files.length !== initialMediaCount) changed = true;
 
     const validMediaIds = new Set(this.data.media_files.map(m => m.id));
 
-    // Clean related artifacts & strip any sample/fake payouts
+    const prevPayoutsLen = (this.data.payouts || []).length;
+    const prevKeysLen = this.data.api_keys.length;
+    const prevChatsLen = this.data.chats.length;
+    const prevLikesLen = this.data.likes.length;
+    const prevCommentsLen = (this.data.comments || []).length;
+    const prevSharesLen = (this.data.shares || []).length;
+    const prevSavesLen = (this.data.saves || []).length;
+    const prevFollowsLen = this.data.follows.length;
+
+    // Clean ONLY seeded sample artifacts or items explicitly linked to removed fake demo accounts/media
     this.data.payouts = (this.data.payouts || []).filter(p =>
-      validUserIds.has(p.userId) &&
+      !removedFakeUserIds.has(p.userId) &&
       !String(p.id || '').startsWith('pay_sample') &&
       !String(p.userId || '').startsWith('usr_sample') &&
       !String(p.transactionRef || '').startsWith('MB_UPI_SAMPLE') &&
       String(p.upiId || '').toLowerCase() !== 'rahulmasti@oksbi'
     );
-    this.data.api_keys = this.data.api_keys.filter(k => validUserIds.has(k.userId));
-    this.data.chats = this.data.chats.filter(c => validUserIds.has(c.senderId) && (!c.receiverId || validUserIds.has(c.receiverId)));
-    this.data.likes = this.data.likes.filter(l => validUserIds.has(l.userId) && validMediaIds.has(l.mediaId));
-    this.data.comments = (this.data.comments || []).filter(c => validMediaIds.has(c.mediaId));
-    this.data.shares = (this.data.shares || []).filter(s => validMediaIds.has(s.mediaId));
-    this.data.saves = (this.data.saves || []).filter(s => validMediaIds.has(s.mediaId));
-    this.data.follows = this.data.follows.filter(f => validUserIds.has(f.followerId) && validUserIds.has(f.followingId));
+    this.data.api_keys = this.data.api_keys.filter(k => !removedFakeUserIds.has(k.userId));
+    this.data.chats = this.data.chats.filter(c => !removedFakeUserIds.has(c.senderId) && (!c.receiverId || !removedFakeUserIds.has(c.receiverId)));
+    this.data.likes = this.data.likes.filter(l => !removedFakeUserIds.has(l.userId) && (validMediaIds.has(l.mediaId) && !removedFakeMediaIds.has(l.mediaId)));
+    this.data.comments = (this.data.comments || []).filter(c => !removedFakeUserIds.has(c.userId) && validMediaIds.has(c.mediaId));
+    this.data.shares = (this.data.shares || []).filter(s => !removedFakeUserIds.has(s.userId) && validMediaIds.has(s.mediaId));
+    this.data.saves = (this.data.saves || []).filter(s => !removedFakeUserIds.has(s.userId) && validMediaIds.has(s.mediaId));
+    this.data.follows = this.data.follows.filter(f => !removedFakeUserIds.has(f.followerId) && !removedFakeUserIds.has(f.followingId));
+
+    if (
+      this.data.payouts.length !== prevPayoutsLen ||
+      this.data.api_keys.length !== prevKeysLen ||
+      this.data.chats.length !== prevChatsLen ||
+      this.data.likes.length !== prevLikesLen ||
+      this.data.comments.length !== prevCommentsLen ||
+      this.data.shares.length !== prevSharesLen ||
+      this.data.saves.length !== prevSavesLen ||
+      this.data.follows.length !== prevFollowsLen
+    ) {
+      changed = true;
+    }
 
     const removedUsers = initialUserCount - this.data.users.length;
     const removedMedia = initialMediaCount - this.data.media_files.length;
 
-    this.persist();
+    if (changed) {
+      this.persist();
+    }
 
     return {
       removedUsers,
@@ -346,11 +390,13 @@ class Database {
   __dirty = false;
   __hydrate(parsed: any) {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.users)) { this.__dirty = true; return; }
-    const d: any = this.data;
-    for (const k of Object.keys(d)) {
-      if (k === 'admob_config') d[k] = parsed[k] ? { ...d[k], ...parsed[k] } : d[k];
-      else d[k] = Array.isArray(parsed[k]) ? parsed[k] : [];
+    const prev: any = this.data;
+    const next: any = {};
+    for (const k of Object.keys(prev)) {
+      if (k === 'admob_config') next[k] = parsed[k] ? { ...prev[k], ...parsed[k] } : prev[k];
+      else next[k] = Array.isArray(parsed[k]) ? parsed[k] : [];
     }
+    this.data = next;
     this.ensureOwnerUserExists();
   }
   __snapshot() { return this.data; }
@@ -393,7 +439,9 @@ class Database {
   }
 
   findUserByEmail(email: string): User | undefined {
-    return this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase());
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return this.data.users.find(u => u.email && u.email.toLowerCase() === clean);
   }
 
   findUserById(id: string): User | undefined {
@@ -405,8 +453,114 @@ class Database {
     return this.data.users.find(u => u.firebaseUid === firebaseUid);
   }
 
+  findUserByIdentifier(identifier?: string): User | undefined {
+    if (!identifier) return undefined;
+    const clean = String(identifier).trim().toLowerCase();
+    if (!clean || clean === 'usr_anonymous' || clean === 'anonymous') return undefined;
+    return this.data.users.find(u =>
+      u.id.toLowerCase() === clean ||
+      (u.email && u.email.toLowerCase() === clean) ||
+      (u.firebaseUid && u.firebaseUid.toLowerCase() === clean) ||
+      (u.username && u.username.toLowerCase() === clean) ||
+      (Array.isArray((u as any).previousIds) && (u as any).previousIds.some((pid: string) => String(pid).toLowerCase() === clean))
+    );
+  }
+
+  resolveCanonicalUserId(rawIdentifier?: string): string {
+    if (!rawIdentifier) return 'usr_anonymous';
+    const trimmed = String(rawIdentifier).trim();
+    if (!trimmed || trimmed === 'usr_anonymous') return 'usr_anonymous';
+    const existing = this.findUserByIdentifier(trimmed);
+    if (existing) return existing.id;
+    if (trimmed.includes('@')) {
+      return this.findOrCreateUserByEmail(trimmed.toLowerCase()).id;
+    }
+    return trimmed;
+  }
+
+  private getUserAliasIds(user?: User, fallbackIdentifier?: string): Set<string> {
+    const aliases = new Set<string>();
+    const add = (val?: string) => {
+      const clean = String(val || '').trim().toLowerCase();
+      if (clean && clean !== 'usr_anonymous' && clean !== 'anonymous') {
+        aliases.add(clean);
+      }
+    };
+    add(fallbackIdentifier);
+    if (user) {
+      add(user.id);
+      add(user.firebaseUid);
+      add(user.email);
+      if (Array.isArray((user as any).previousIds)) {
+        for (const pid of (user as any).previousIds) {
+          add(pid);
+        }
+      }
+    }
+    return aliases;
+  }
+
+  ensureAppUser(params: { userId?: string; userName?: string; userAvatar?: string; email?: string; bio?: string; socialLinks?: any }): User | undefined {
+    const rawId = params.userId ? String(params.userId).trim() : '';
+    const rawEmail = params.email && params.email.includes('@') ? params.email.trim().toLowerCase() : '';
+    const existing = (rawId ? this.findUserByIdentifier(rawId) : undefined) || (rawEmail ? this.findUserByEmail(rawEmail) : undefined);
+
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user', 'someone', 'a fan']);
+    const incomingName = params.userName ? String(params.userName).trim() : '';
+    const hasSpecificName = Boolean(incomingName && !genericNames.has(incomingName.toLowerCase()));
+
+    if (existing) {
+      let updated = false;
+      if (hasSpecificName && (!existing.name || genericNames.has(existing.name.toLowerCase()))) {
+        existing.name = incomingName;
+        updated = true;
+      }
+      if (params.userAvatar && !existing.avatarUrl) {
+        existing.avatarUrl = String(params.userAvatar).trim();
+        updated = true;
+      }
+      if (rawEmail && existing.email && (existing.email.endsWith('@mastiapp.io') || existing.email.endsWith('@users.mastibase.app'))) {
+        existing.email = rawEmail;
+        updated = true;
+      }
+      if (updated) {
+        existing.updatedAt = new Date().toISOString();
+        this.persist();
+      }
+      return existing;
+    }
+
+    if ((!rawId || rawId === 'usr_anonymous' || rawId === 'anonymous') && !rawEmail) {
+      return undefined;
+    }
+
+    const effectiveId = rawId || `usr_${uuidv4().slice(0, 8)}`;
+    const fallbackEmail = rawEmail || `${effectiveId}@users.mastibase.app`;
+    const newUser: User = {
+      id: effectiveId,
+      name: hasSpecificName ? incomingName : (rawEmail ? rawEmail.split('@')[0] : `Creator ${effectiveId.slice(-5)}`),
+      username: rawEmail ? rawEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() : effectiveId.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase(),
+      email: fallbackEmail,
+      avatarUrl: params.userAvatar ? String(params.userAvatar).trim() : '',
+      bio: params.bio ? String(params.bio).trim() : '',
+      socialLinks: params.socialLinks && typeof params.socialLinks === 'object' ? params.socialLinks : {},
+      followersCount: 0,
+      followingCount: 0,
+      role: 'user',
+      isVerified: false,
+      monetizationStatus: 'disabled',
+      passwordHash: 'app_synced',
+      apiKey: `mb_live_${effectiveId}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    this.data.users.push(newUser);
+    this.persist();
+    return newUser;
+  }
+
   linkFirebaseUid(userId: string, firebaseUid: string): User | undefined {
-    const user = this.data.users.find(u => u.id === userId);
+    const user = this.findUserByIdentifier(userId);
     if (user) {
       user.firebaseUid = firebaseUid;
       user.updatedAt = new Date().toISOString();
@@ -490,6 +644,11 @@ class Database {
         const conflict = this.data.users.find(u => u !== user && u.id.toLowerCase() === nextId.toLowerCase());
         if (conflict) {
           return { success: false, error: `User ID "${nextId}" pehle se kisi aur user ke paas hai.` };
+        }
+
+        const prevList: string[] = Array.isArray((user as any).previousIds) ? (user as any).previousIds : [];
+        if (!prevList.includes(oldId)) {
+          (user as any).previousIds = [...prevList, oldId];
         }
 
         user.id = nextId;
@@ -607,9 +766,34 @@ class Database {
     phoneNumber?: string;
     username?: string;
   }): User {
-    // Check if user already exists by firebaseUid
-    const existingByUid = this.findUserByFirebaseUid(params.firebaseUid);
+    // Check if user already exists by firebaseUid or id or email
+    const existingByUid = this.findUserByFirebaseUid(params.firebaseUid) || this.findUserByIdentifier(params.firebaseUid);
     if (existingByUid) {
+      let updated = false;
+      if (!existingByUid.firebaseUid) {
+        existingByUid.firebaseUid = params.firebaseUid;
+        updated = true;
+      }
+      if (params.email && (!existingByUid.email || existingByUid.email.endsWith('@firebase.mastibash.io') || existingByUid.email.endsWith('@mastiapp.io') || existingByUid.email.endsWith('@users.mastibase.app'))) {
+        existingByUid.email = params.email.toLowerCase();
+        updated = true;
+      }
+      if (params.name && !existingByUid.name) {
+        existingByUid.name = params.name;
+        updated = true;
+      }
+      if (params.avatarUrl && !(existingByUid as any).avatarUrl) {
+        (existingByUid as any).avatarUrl = params.avatarUrl;
+        updated = true;
+      }
+      if (params.phoneNumber && !existingByUid.phoneNumber) {
+        existingByUid.phoneNumber = params.phoneNumber;
+        updated = true;
+      }
+      if (updated) {
+        existingByUid.updatedAt = new Date().toISOString();
+        this.persist();
+      }
       return existingByUid;
     }
 
@@ -629,7 +813,7 @@ class Database {
 
     const id = 'usr_' + uuidv4().slice(0, 8);
     const apiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
-    const email = (params.email || `${params.firebaseUid}@firebase.mastibash.io`).toLowerCase();
+    const email = (params.email || `${params.firebaseUid}@users.mastibase.app`).toLowerCase();
     const displayName = params.name || params.email?.split('@')[0] || `Masti Creator ${params.firebaseUid.slice(0, 5)}`;
     const username = params.username || (params.email ? params.email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') : `user_${params.firebaseUid.slice(0, 6)}`);
 
@@ -643,11 +827,13 @@ class Database {
       authProvider: 'firebase',
       avatarUrl: params.avatarUrl || '',
       bio: '',
+      socialLinks: {},
       followersCount: 0,
       followingCount: 0,
       totalLikes: 0,
       totalVideos: 0,
       isVerified: false,
+      monetizationStatus: 'disabled',
       passwordHash: '',
       role: 'user',
       apiKey,
@@ -684,13 +870,44 @@ class Database {
   }
 
   updateUserProfile(userId: string, updates: Partial<User>): User | null {
-    const user = this.data.users.find(u => u.id === userId);
+    const user = this.findUserByIdentifier(userId);
     if (!user) return null;
 
-    if (updates.name !== undefined) user.name = String(updates.name).trim();
-    if (updates.username !== undefined) user.username = String(updates.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
-    if (updates.avatarUrl !== undefined) user.avatarUrl = updates.avatarUrl ? String(updates.avatarUrl).trim() : user.avatarUrl;
+    if (updates.name !== undefined && String(updates.name).trim()) {
+      const nextName = String(updates.name).trim();
+      user.name = nextName;
+      for (const m of this.data.media_files) {
+        if (m.userId === user.id || (user.email && m.userEmail?.toLowerCase() === user.email.toLowerCase())) {
+          m.userName = nextName;
+        }
+      }
+      for (const c of this.data.comments) {
+        if (c.userId === user.id) c.userName = nextName;
+      }
+    }
+    if (updates.username !== undefined) {
+      const cleanUsername = String(updates.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+      if (cleanUsername) user.username = cleanUsername;
+    }
+    if (updates.avatarUrl !== undefined) {
+      const nextAvatar = String(updates.avatarUrl || '').trim();
+      user.avatarUrl = nextAvatar;
+      for (const m of this.data.media_files) {
+        if (m.userId === user.id || (user.email && m.userEmail?.toLowerCase() === user.email.toLowerCase())) {
+          m.userAvatar = nextAvatar;
+        }
+      }
+      for (const c of this.data.comments) {
+        if (c.userId === user.id) c.userAvatar = nextAvatar;
+      }
+    }
     if (updates.bio !== undefined) user.bio = String(updates.bio).trim();
+    if (updates.socialLinks !== undefined && updates.socialLinks && typeof updates.socialLinks === 'object') {
+      user.socialLinks = {
+        ...(user.socialLinks || {}),
+        ...updates.socialLinks
+      };
+    }
     if (updates.phoneNumber !== undefined) user.phoneNumber = String(updates.phoneNumber).trim();
     if (updates.privacySettings !== undefined) user.privacySettings = { ...user.privacySettings, ...updates.privacySettings };
     if (updates.notificationSettings !== undefined) user.notificationSettings = { ...user.notificationSettings, ...updates.notificationSettings };
@@ -707,11 +924,10 @@ class Database {
     const directUser = this.data.users.find(u => u.apiKey === apiKey);
     if (directUser) return directUser;
 
-    // Check registered api_keys table
+    // Check registered api_keys table (do NOT dirty DB on read-only auth check)
     const keyRecord = this.data.api_keys.find(k => k.key === apiKey);
     if (keyRecord) {
       keyRecord.lastUsedAt = new Date().toISOString();
-      this.persist();
       return this.findUserById(keyRecord.userId);
     }
     return undefined;
@@ -766,18 +982,22 @@ class Database {
 
   findOrCreateUserByEmail(email: string, name?: string, avatarUrl?: string, role: 'admin' | 'user' = 'user'): User {
     const cleanEmail = email.trim().toLowerCase();
-    let user = this.data.users.find(u => u.email.toLowerCase() === cleanEmail);
+    let user = this.data.users.find(u => u.email && u.email.toLowerCase() === cleanEmail);
     if (!user) {
       const id = 'usr_' + uuidv4().slice(0, 8);
       const apiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
+      const derivedName = name && String(name).trim() ? String(name).trim() : cleanEmail.split('@')[0];
       user = {
         id,
-        name: name || cleanEmail.split('@')[0],
+        name: derivedName,
+        username: cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').toLowerCase(),
         email: cleanEmail,
         authProvider: 'email',
         passwordHash: '',
         role,
         apiKey,
+        bio: '',
+        socialLinks: {},
         followersCount: 0,
         followingCount: 0,
         isVerified: false,
@@ -948,7 +1168,9 @@ class Database {
     }
 
     if (filter?.userId) {
-      result = result.filter(m => m.userId === filter.userId);
+      const targetUser = this.findUserByIdentifier(filter.userId);
+      const aliasSet = this.getUserAliasIds(targetUser, filter.userId);
+      result = result.filter(m => aliasSet.has(String(m.userId || '').toLowerCase()));
     }
 
     if (filter?.mediaType) {
@@ -1164,12 +1386,13 @@ class Database {
       return null as any;
     }
 
+    const actorUser = this.findUserByIdentifier(params.actorId);
     const notif: Notification = {
       id: 'notif_' + uuidv4().slice(0, 8),
       userId: params.userId,
       actorId: params.actorId,
       actorName: params.actorName,
-      actorAvatar: params.actorAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(params.actorName)}`,
+      actorAvatar: params.actorAvatar || (actorUser as any)?.avatarUrl || '',
       type: params.type,
       title: params.title,
       message: params.message,
@@ -1228,33 +1451,42 @@ class Database {
 
   // Likes System
   toggleLike(mediaId: string, userId: string, userName?: string): { isLiked: boolean; likesCount: number; userIds: string[] } {
-    const existingIndex = this.data.likes.findIndex(l => l.mediaId === mediaId && l.userId === userId);
+    const resolvedId = this.resolveCanonicalUserId(userId);
+    const actor = resolvedId !== 'usr_anonymous' ? this.ensureAppUser({ userId: resolvedId, userName }) : undefined;
+    const effectiveUserId = actor?.id || resolvedId;
+    const aliasSet = this.getUserAliasIds(actor, effectiveUserId);
+
+    const existingIndex = this.data.likes.findIndex(
+      l => l.mediaId === mediaId && aliasSet.has(String(l.userId || '').toLowerCase())
+    );
     let isLiked = false;
     const media = this.getMediaById(mediaId);
-    const actorName = userName || this.findUserById(userId)?.name || 'Masti User';
+    const actorName = userName || actor?.name || 'Masti User';
 
     if (existingIndex >= 0) {
-      // Remove like
-      this.data.likes.splice(existingIndex, 1);
+      // Remove all matching alias likes for this media+user
+      this.data.likes = this.data.likes.filter(
+        l => !(l.mediaId === mediaId && aliasSet.has(String(l.userId || '').toLowerCase()))
+      );
       isLiked = false;
     } else {
-      // Add like
+      // Add like under canonical user ID
       this.data.likes.push({
         id: 'like_' + uuidv4().slice(0, 8),
         mediaId,
-        userId,
+        userId: effectiveUserId,
         userName: actorName,
         createdAt: new Date().toISOString()
       });
       isLiked = true;
 
       // Trigger Notification for creator
-      if (media && media.userId && media.userId !== userId) {
+      if (media && media.userId && !aliasSet.has(String(media.userId).toLowerCase())) {
         this.createNotification({
           userId: media.userId,
-          actorId: userId,
+          actorId: effectiveUserId,
           actorName,
-          actorAvatar: (this.findUserById(userId) as any)?.avatarUrl,
+          actorAvatar: (actor as any)?.avatarUrl || '',
           type: 'like',
           title: 'New Like on your Video!',
           message: `${actorName} liked your video "${media.originalName}".`,
@@ -1283,18 +1515,27 @@ class Database {
   }
 
   getUserLikedMediaIds(userId: string): string[] {
-    return this.data.likes.filter(l => l.userId === userId).map(l => l.mediaId);
+    const user = this.findUserByIdentifier(userId);
+    const aliasSet = this.getUserAliasIds(user, userId);
+    return Array.from(new Set(
+      this.data.likes
+        .filter(l => aliasSet.has(String(l.userId || '').toLowerCase()))
+        .map(l => l.mediaId)
+    ));
   }
 
   // Comments System
   addComment(mediaId: string, userId: string, userName: string, text: string, userAvatar?: string): Comment {
-    const actorName = userName || this.findUserById(userId)?.name || 'Masti User';
+    const resolvedId = this.resolveCanonicalUserId(userId);
+    const actor = resolvedId !== 'usr_anonymous' ? this.ensureAppUser({ userId: resolvedId, userName, userAvatar }) : undefined;
+    const effectiveUserId = actor?.id || resolvedId;
+    const actorName = (userName && userName.trim()) || actor?.name || 'Masti User';
     const comment: Comment = {
       id: 'cmt_' + uuidv4().slice(0, 8),
       mediaId,
-      userId,
+      userId: effectiveUserId,
       userName: actorName,
-      userAvatar: userAvatar || (this.findUserById(userId) as any)?.avatarUrl,
+      userAvatar: userAvatar || (actor as any)?.avatarUrl || '',
       text: text.trim(),
       createdAt: new Date().toISOString()
     };
@@ -1307,10 +1548,10 @@ class Database {
       media.commentsCount = this.data.comments.filter(c => c.mediaId === mediaId).length;
 
       // Trigger Notification for creator
-      if (media.userId && media.userId !== userId) {
+      if (media.userId && media.userId !== effectiveUserId) {
         this.createNotification({
           userId: media.userId,
-          actorId: userId,
+          actorId: effectiveUserId,
           actorName,
           actorAvatar: comment.userAvatar,
           type: 'comment',
@@ -1340,8 +1581,12 @@ class Database {
     if (idx === -1) return false;
 
     const comment = this.data.comments[idx];
-    if (!isAdmin && userId && comment.userId !== userId) {
-      return false;
+    if (!isAdmin && userId) {
+      const user = this.findUserByIdentifier(userId);
+      const aliasSet = this.getUserAliasIds(user, userId);
+      if (!aliasSet.has(String(comment.userId || '').toLowerCase())) {
+        return false;
+      }
     }
 
     const mediaId = comment.mediaId;
@@ -1358,10 +1603,16 @@ class Database {
 
   // Shares System
   recordShare(mediaId: string, userId?: string, platform?: string, shareUrl?: string): { share: Share; totalShares: number } {
+    const resolvedId = userId ? this.resolveCanonicalUserId(userId) : 'anonymous';
+    const actor = (resolvedId !== 'anonymous' && resolvedId !== 'usr_anonymous')
+      ? this.ensureAppUser({ userId: resolvedId })
+      : undefined;
+    const effectiveUserId = actor?.id || resolvedId || 'anonymous';
+
     const share: Share = {
       id: 'shr_' + uuidv4().slice(0, 8),
       mediaId,
-      userId: userId || 'anonymous',
+      userId: effectiveUserId,
       platform: platform || 'direct',
       shareUrl,
       createdAt: new Date().toISOString()
@@ -1375,13 +1626,12 @@ class Database {
       media.sharesCount = totalShares;
 
       // Trigger Notification for creator
-      if (media.userId && userId && media.userId !== userId) {
-        const actor = this.findUserById(userId);
+      if (media.userId && effectiveUserId && media.userId !== effectiveUserId) {
         this.createNotification({
           userId: media.userId,
-          actorId: userId,
+          actorId: effectiveUserId,
           actorName: actor?.name || 'A Fan',
-          actorAvatar: (actor as any)?.avatarUrl,
+          actorAvatar: (actor as any)?.avatarUrl || '',
           type: 'share',
           title: 'Video Shared!',
           message: `${actor?.name || 'Someone'} shared your video on ${platform || 'Masti Social'}.`,
@@ -1404,53 +1654,88 @@ class Database {
 
   // Followers & Following System
   toggleFollow(followerId: string, followingId: string, followerName?: string, followingName?: string): { isFollowing: boolean; followersCount: number; followingCount: number } {
-    if (followerId === followingId) {
-      const followersCount = this.data.follows.filter(f => f.followingId === followingId).length;
-      const followingCount = this.data.follows.filter(f => f.followerId === followerId).length;
-      return { isFollowing: false, followersCount, followingCount };
+    const resolvedFollowerId = this.resolveCanonicalUserId(followerId);
+    const resolvedFollowingId = this.resolveCanonicalUserId(followingId);
+
+    const followerUser = resolvedFollowerId !== 'usr_anonymous'
+      ? this.ensureAppUser({ userId: resolvedFollowerId, userName: followerName })
+      : undefined;
+    const followingUser = resolvedFollowingId !== 'usr_anonymous'
+      ? this.ensureAppUser({ userId: resolvedFollowingId, userName: followingName })
+      : undefined;
+
+    const effectiveFollowerId = followerUser?.id || resolvedFollowerId;
+    const effectiveFollowingId = followingUser?.id || resolvedFollowingId;
+    const followerAliases = this.getUserAliasIds(followerUser, effectiveFollowerId);
+    const followingAliases = this.getUserAliasIds(followingUser, effectiveFollowingId);
+
+    const countFollowersForTarget = () => new Set(
+      this.data.follows
+        .filter(f => followingAliases.has(String(f.followingId || '').toLowerCase()))
+        .map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
+    ).size;
+
+    const countFollowingForActor = () => new Set(
+      this.data.follows
+        .filter(f => followerAliases.has(String(f.followerId || '').toLowerCase()))
+        .map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
+    ).size;
+
+    if (effectiveFollowerId === effectiveFollowingId) {
+      return {
+        isFollowing: false,
+        followersCount: countFollowersForTarget(),
+        followingCount: countFollowingForActor()
+      };
     }
 
-    const existingIdx = this.data.follows.findIndex(f => f.followerId === followerId && f.followingId === followingId);
+    const existingIdx = this.data.follows.findIndex(
+      f => followerAliases.has(String(f.followerId || '').toLowerCase()) &&
+           followingAliases.has(String(f.followingId || '').toLowerCase())
+    );
     let isFollowing = false;
-    const actorName = followerName || this.findUserById(followerId)?.name || 'Masti Creator';
+    const actorName = followerName || followerUser?.name || 'Masti Creator';
 
     if (existingIdx >= 0) {
-      this.data.follows.splice(existingIdx, 1);
+      this.data.follows = this.data.follows.filter(
+        f => !(followerAliases.has(String(f.followerId || '').toLowerCase()) &&
+               followingAliases.has(String(f.followingId || '').toLowerCase()))
+      );
       isFollowing = false;
     } else {
       this.data.follows.push({
         id: 'fol_' + uuidv4().slice(0, 8),
-        followerId,
+        followerId: effectiveFollowerId,
         followerName: actorName,
-        followingId,
-        followingName: followingName || this.findUserById(followingId)?.name || 'Creator',
+        followingId: effectiveFollowingId,
+        followingName: followingName || followingUser?.name || 'Creator',
         createdAt: new Date().toISOString()
       });
       isFollowing = true;
 
       // Trigger Notification for followed creator
       this.createNotification({
-        userId: followingId,
-        actorId: followerId,
+        userId: effectiveFollowingId,
+        actorId: effectiveFollowerId,
         actorName,
-        actorAvatar: (this.findUserById(followerId) as any)?.avatarUrl,
+        actorAvatar: (followerUser as any)?.avatarUrl || '',
         type: 'follow',
         title: 'New Follower Alert!',
         message: `${actorName} started following your Masti profile.`,
       });
     }
 
-    const followersCount = this.data.follows.filter(f => f.followingId === followingId).length;
-    const followingCount = this.data.follows.filter(f => f.followerId === followerId).length;
+    const followersCount = countFollowersForTarget();
+    const followingCount = countFollowingForActor();
 
     // Update user caches
-    const followingUser = this.findUserById(followingId);
     if (followingUser) {
       followingUser.followersCount = followersCount;
+      followingUser.updatedAt = new Date().toISOString();
     }
-    const followerUser = this.findUserById(followerId);
     if (followerUser) {
       followerUser.followingCount = followingCount;
+      followerUser.updatedAt = new Date().toISOString();
     }
 
     this.persist();
@@ -1458,15 +1743,24 @@ class Database {
   }
 
   getFollowers(userId: string): Follow[] {
-    return this.data.follows.filter(f => f.followingId === userId);
+    const user = this.findUserByIdentifier(userId);
+    const aliasSet = this.getUserAliasIds(user, userId);
+    return this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
   }
 
   getFollowing(userId: string): Follow[] {
-    return this.data.follows.filter(f => f.followerId === userId);
+    const user = this.findUserByIdentifier(userId);
+    const aliasSet = this.getUserAliasIds(user, userId);
+    return this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
   }
 
   isUserFollowing(followerId: string, followingId: string): boolean {
-    return this.data.follows.some(f => f.followerId === followerId && f.followingId === followingId);
+    const followerAliases = this.getUserAliasIds(this.findUserByIdentifier(followerId), followerId);
+    const followingAliases = this.getUserAliasIds(this.findUserByIdentifier(followingId), followingId);
+    return this.data.follows.some(
+      f => followerAliases.has(String(f.followerId || '').toLowerCase()) &&
+           followingAliases.has(String(f.followingId || '').toLowerCase())
+    );
   }
 
   // Realtime Live Chat Messages System
@@ -1513,9 +1807,13 @@ class Database {
   }
 
   clearConversation(userId: string, contactId: string): boolean {
+    const userAliases = this.getUserAliasIds(this.findUserByIdentifier(userId), userId);
+    const contactAliases = this.getUserAliasIds(this.findUserByIdentifier(contactId), contactId);
     this.data.chats = this.data.chats.filter(c => {
-      const match = c.senderId === contactId || c.receiverId === contactId;
-      return !match;
+      const s = String(c.senderId || '').toLowerCase();
+      const r = String(c.receiverId || '').toLowerCase();
+      const isPair = (userAliases.has(s) && contactAliases.has(r)) || (contactAliases.has(s) && userAliases.has(r));
+      return !isPair;
     });
     this.persist();
     return true;
@@ -1552,8 +1850,8 @@ class Database {
     }
 
     return Array.from(contactMap.entries()).map(([contactId, data]) => {
-      const contactUser = this.findUserById(contactId);
-      const contactAvatar = (contactUser as any)?.avatarUrl || (contactUser as any)?.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(data.contactName || contactId)}`;
+      const contactUser = this.findUserByIdentifier(contactId);
+      const contactAvatar = (contactUser as any)?.avatarUrl || (contactUser as any)?.userAvatar || '';
       return {
         contactId,
         contactName: data.contactName,
@@ -1680,7 +1978,7 @@ class Database {
     accountHolderName?: string;
     note?: string;
   }): MonetizationData {
-    let user = this.findUserById(userIdOrEmail);
+    let user = this.findUserByIdentifier(userIdOrEmail);
     if (!user && userIdOrEmail.includes('@')) {
       user = this.findUserByEmail(userIdOrEmail);
     }
@@ -1688,7 +1986,7 @@ class Database {
       user = {
         id: userIdOrEmail,
         name: userIdOrEmail.includes('@') ? userIdOrEmail.split('@')[0] : 'Masti User',
-        email: userIdOrEmail.includes('@') ? userIdOrEmail : `${userIdOrEmail}@mastiapp.io`,
+        email: userIdOrEmail.includes('@') ? userIdOrEmail.toLowerCase() : `${userIdOrEmail}@users.mastibase.app`,
         role: 'user',
         passwordHash: 'synced_user',
         apiKey: `mb_live_${userIdOrEmail}`,
@@ -2014,6 +2312,8 @@ class Database {
   // Two-Way App Sync: Save and return real comprehensive data for Masti Video App users
   syncUserFromApp(userData: {
     userId: string;
+    firebaseUid?: string;
+    username?: string;
     userName: string;
     userAvatar?: string;
     email?: string;
@@ -2030,40 +2330,94 @@ class Database {
       telegram?: string;
     };
   }) {
-    let user = this.data.users.find(u => u.id === userData.userId || (userData.email && u.email.toLowerCase() === userData.email.toLowerCase()));
+    const cleanEmail = userData.email && userData.email.includes('@') ? userData.email.trim().toLowerCase() : '';
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    const incomingName = userData.userName ? String(userData.userName).trim() : '';
+    const hasSpecificName = Boolean(incomingName && !genericNames.has(incomingName.toLowerCase()));
+
+    let user =
+      this.findUserByIdentifier(userData.userId) ||
+      (userData.firebaseUid ? this.findUserByIdentifier(userData.firebaseUid) : undefined) ||
+      (cleanEmail ? this.findUserByEmail(cleanEmail) : undefined);
+
     if (!user) {
+      const derivedUsername = userData.username
+        ? String(userData.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
+        : (cleanEmail ? cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() : userData.userId.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase());
       user = {
         id: userData.userId,
-        name: userData.userName,
-        email: userData.email || `${userData.userId}@mastiapp.io`,
+        firebaseUid: userData.firebaseUid,
+        username: derivedUsername,
+        name: hasSpecificName ? incomingName : (cleanEmail ? cleanEmail.split('@')[0] : 'Masti Creator'),
+        email: cleanEmail || `${userData.userId}@users.mastibase.app`,
         role: 'user',
         passwordHash: 'masti_video_app_synced',
         apiKey: `mb_live_${userData.userId}`,
-        followersCount: userData.followersCount || 0,
-        followingCount: userData.followingCount || 0,
+        followersCount: userData.followersCount !== undefined && Number.isFinite(Number(userData.followersCount)) ? Number(userData.followersCount) : 0,
+        followingCount: userData.followingCount !== undefined && Number.isFinite(Number(userData.followingCount)) ? Number(userData.followingCount) : 0,
         isVerified: false,
         monetizationStatus: 'disabled',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
-      (user as any).avatarUrl = userData.userAvatar;
-      (user as any).bio = userData.bio;
-      if (userData.socialLinks) {
-        (user as any).socialLinks = userData.socialLinks;
-      }
+      (user as any).avatarUrl = userData.userAvatar ? String(userData.userAvatar).trim() : '';
+      (user as any).bio = userData.bio !== undefined ? String(userData.bio).trim() : '';
+      (user as any).socialLinks = userData.socialLinks && typeof userData.socialLinks === 'object' ? userData.socialLinks : {};
       this.data.users.push(user);
     } else {
-      user.name = userData.userName || user.name;
-      if (userData.userAvatar) (user as any).avatarUrl = userData.userAvatar;
-      if (userData.bio !== undefined) (user as any).bio = userData.bio;
-      if (userData.socialLinks) {
+      if (userData.firebaseUid && !user.firebaseUid) {
+        user.firebaseUid = userData.firebaseUid;
+      }
+      if (cleanEmail && (!user.email || user.email.endsWith('@mastiapp.io') || user.email.endsWith('@users.mastibase.app') || user.email.endsWith('@firebase.mastibash.io'))) {
+        user.email = cleanEmail;
+      }
+      if (userData.username) {
+        const cleanUsername = String(userData.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+        if (cleanUsername) user.username = cleanUsername;
+      }
+      if (hasSpecificName || !user.name) {
+        const nextName = incomingName || user.name || 'Masti Creator';
+        if (nextName !== user.name) {
+          user.name = nextName;
+          for (const m of this.data.media_files) {
+            if (m.userId === user.id || (user.email && m.userEmail?.toLowerCase() === user.email.toLowerCase())) {
+              m.userName = nextName;
+            }
+          }
+          for (const c of this.data.comments) {
+            if (c.userId === user.id) c.userName = nextName;
+          }
+        }
+      }
+      if (typeof userData.userAvatar === 'string' && userData.userAvatar.trim()) {
+        const nextAvatar = userData.userAvatar.trim();
+        (user as any).avatarUrl = nextAvatar;
+        for (const m of this.data.media_files) {
+          if (m.userId === user.id || (user.email && m.userEmail?.toLowerCase() === user.email.toLowerCase())) {
+            m.userAvatar = nextAvatar;
+          }
+        }
+        for (const c of this.data.comments) {
+          if (c.userId === user.id) c.userAvatar = nextAvatar;
+        }
+      }
+      if (userData.bio !== undefined) {
+        (user as any).bio = String(userData.bio).trim();
+      }
+      if (userData.socialLinks && typeof userData.socialLinks === 'object') {
         (user as any).socialLinks = {
           ...((user as any).socialLinks || {}),
           ...userData.socialLinks
         };
       }
-      if (userData.followersCount !== undefined) user.followersCount = userData.followersCount;
-      if (userData.followingCount !== undefined) user.followingCount = userData.followingCount;
+      if (userData.followersCount !== undefined && userData.followersCount !== null && Number.isFinite(Number(userData.followersCount))) {
+        const serverFollows = this.getFollowers(user.id).length;
+        user.followersCount = Math.max(serverFollows, Number(userData.followersCount));
+      }
+      if (userData.followingCount !== undefined && userData.followingCount !== null && Number.isFinite(Number(userData.followingCount))) {
+        const serverFollowing = this.getFollowing(user.id).length;
+        user.followingCount = Math.max(serverFollowing, Number(userData.followingCount));
+      }
       user.updatedAt = new Date().toISOString();
     }
 
@@ -2072,18 +2426,24 @@ class Database {
   }
 
   getUserSyncedProfile(userIdOrEmail: string) {
-    let user = this.data.users.find(u => u.id === userIdOrEmail);
-    if (!user && userIdOrEmail.includes('@')) {
-      user = this.data.users.find(u => u.email.toLowerCase() === userIdOrEmail.toLowerCase());
-    }
-
+    const user = this.findUserByIdentifier(userIdOrEmail);
     const targetUserId = user?.id || userIdOrEmail;
-    const targetEmail = user?.email || (userIdOrEmail.includes('@') ? userIdOrEmail.toLowerCase() : undefined);
+    const targetEmail = user?.email?.toLowerCase() || (userIdOrEmail.includes('@') ? userIdOrEmail.toLowerCase() : undefined);
+    const aliasSet = this.getUserAliasIds(user, targetUserId);
+    if (targetEmail) aliasSet.add(targetEmail);
 
-    const userMedia = this.data.media_files.filter(m => m.userId === targetUserId || (targetEmail && m.userEmail?.toLowerCase() === targetEmail));
-    const likedMediaIds = this.data.likes.filter(l => l.userId === targetUserId).map(l => l.mediaId);
-    const followers = this.data.follows.filter(f => f.followingId === targetUserId || (targetEmail && f.followingId?.toLowerCase() === targetEmail.toLowerCase()));
-    const following = this.data.follows.filter(f => f.followerId === targetUserId || (targetEmail && f.followerId?.toLowerCase() === targetEmail.toLowerCase()));
+    const userMedia = this.data.media_files.filter(
+      m => aliasSet.has(String(m.userId || '').toLowerCase()) ||
+           (targetEmail && m.userEmail?.toLowerCase() === targetEmail)
+    );
+    const likedMediaIds = Array.from(new Set(
+      this.data.likes.filter(l => aliasSet.has(String(l.userId || '').toLowerCase())).map(l => l.mediaId)
+    ));
+    const savedMediaIds = Array.from(new Set(
+      this.data.saves.filter(s => aliasSet.has(String(s.userId || '').toLowerCase())).map(s => s.mediaId)
+    ));
+    const followers = this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
+    const following = this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
     const chatThreads = this.getUserChatThreads(targetUserId);
     const notifications = this.getUserNotifications(targetUserId);
     const monetization = this.getMonetizationData(targetUserId);
@@ -2094,17 +2454,20 @@ class Database {
     const totalSharesReceived = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalSavesReceived = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalViewsReceived = userMedia.reduce((acc, m) => acc + (m.viewsCount || 0), 0);
-    const uniqueFollowerIds = new Set(followers.map(f => f.followerId));
-    const uniqueFollowingIds = new Set(following.map(f => f.followingId));
+    const uniqueFollowerIds = new Set(followers.map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase()));
+    const uniqueFollowingIds = new Set(following.map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase()));
     const followersCount = Math.max(user?.followersCount || 0, uniqueFollowerIds.size);
     const followingCount = Math.max(user?.followingCount || 0, uniqueFollowingIds.size);
+    const username = user?.username || (targetEmail ? targetEmail.split('@')[0] : targetUserId);
 
     return {
       syncedAt: new Date().toISOString(),
       user: {
         id: targetUserId,
+        firebaseUid: user?.firebaseUid,
+        username,
         name: user?.name || (targetEmail ? targetEmail.split('@')[0] : 'Masti Creator'),
-        email: user?.email || targetEmail || `${targetUserId}@mastiapp.io`,
+        email: user?.email || targetEmail || `${targetUserId}@users.mastibase.app`,
         avatarUrl: (user as any)?.avatarUrl || '',
         bio: (user as any)?.bio || '',
         socialLinks: (user as any)?.socialLinks || {},
@@ -2113,6 +2476,7 @@ class Database {
         postsCount: userMedia.length,
         mediaCount: userMedia.length,
         totalUploads: userMedia.length,
+        savesCount: savedMediaIds.length,
         totalLikesReceived,
         totalCommentsReceived,
         totalSharesReceived,
@@ -2125,6 +2489,8 @@ class Database {
         apiKey: user?.apiKey || `mb_live_${targetUserId}`
       },
       uploadedMedia: userMedia,
+      savedMedia: this.data.media_files.filter(m => savedMediaIds.includes(m.id)),
+      savedMediaIds,
       notifications,
       unreadNotificationsCount: notifications.filter(n => !n.isRead).length,
       monetization,
@@ -2166,16 +2532,20 @@ class Database {
     });
 
     return uniqueUsers.map(u => {
-      const userMedia = this.data.media_files.filter(m => m.userId === u.id || (u.email && m.userEmail?.toLowerCase() === u.email.toLowerCase()));
+      const aliasSet = this.getUserAliasIds(u, u.id);
+      const userMedia = this.data.media_files.filter(
+        m => aliasSet.has(String(m.userId || '').toLowerCase()) ||
+             (u.email && m.userEmail?.toLowerCase() === u.email.toLowerCase())
+      );
       const mediaIdSet = new Set(userMedia.map(m => m.id));
       const userLikes = this.data.likes.filter(l => mediaIdSet.has(l.mediaId)).length;
       const userComments = this.data.comments.filter(c => mediaIdSet.has(c.mediaId)).length;
       const userShares = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
       const userSaves = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
-      const followersList = this.data.follows.filter(f => f.followingId === u.id || (u.email && f.followingId?.toLowerCase() === u.email.toLowerCase()));
-      const followingList = this.data.follows.filter(f => f.followerId === u.id || (u.email && f.followerId?.toLowerCase() === u.email.toLowerCase()));
-      const followers = new Set(followersList.map(f => f.followerId)).size;
-      const following = new Set(followingList.map(f => f.followingId)).size;
+      const followersList = this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
+      const followingList = this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
+      const followers = new Set(followersList.map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())).size;
+      const following = new Set(followingList.map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())).size;
 
       let badge = 'Creator';
       if (u.role === 'admin') badge = 'Official Admin';
@@ -2226,17 +2596,26 @@ class Database {
 
   // ---------------- SAVES / BOOKMARKS / FAVORITES ---------------- //
   toggleSave(mediaId: string, userId: string): { isSaved: boolean; savesCount: number } {
-    const existingIndex = this.data.saves.findIndex(s => s.mediaId === mediaId && s.userId === userId);
+    const resolvedId = this.resolveCanonicalUserId(userId);
+    const actor = resolvedId !== 'usr_anonymous' ? this.ensureAppUser({ userId: resolvedId }) : undefined;
+    const effectiveUserId = actor?.id || resolvedId;
+    const aliasSet = this.getUserAliasIds(actor, effectiveUserId);
+
+    const existingIndex = this.data.saves.findIndex(
+      s => s.mediaId === mediaId && aliasSet.has(String(s.userId || '').toLowerCase())
+    );
     let isSaved = false;
 
     if (existingIndex >= 0) {
-      this.data.saves.splice(existingIndex, 1);
+      this.data.saves = this.data.saves.filter(
+        s => !(s.mediaId === mediaId && aliasSet.has(String(s.userId || '').toLowerCase()))
+      );
       isSaved = false;
     } else {
       this.data.saves.push({
         id: 'save_' + uuidv4().slice(0, 8),
         mediaId,
-        userId,
+        userId: effectiveUserId,
         createdAt: new Date().toISOString()
       });
       isSaved = true;
@@ -2251,15 +2630,15 @@ class Database {
 
     this.persist();
 
-    if (isSaved && media && media.userId !== userId) {
-      const user = this.findUserById(userId);
+    if (isSaved && media && !aliasSet.has(String(media.userId || '').toLowerCase())) {
       this.createNotification({
         userId: media.userId,
-        actorId: userId,
-        actorName: user?.name || 'Someone',
+        actorId: effectiveUserId,
+        actorName: actor?.name || 'Someone',
+        actorAvatar: (actor as any)?.avatarUrl || '',
         type: 'save',
         title: 'Video Saved',
-        message: `${user?.name || 'Someone'} saved your video to their bookmarks!`,
+        message: `${actor?.name || 'Someone'} saved your video to their bookmarks!`,
         mediaId: media.id,
         mediaThumbnail: media.thumbnailUrl || media.fileUrl
       });
@@ -2334,15 +2713,14 @@ class Database {
   }
 
   getUserSaves(userIdOrEmail: string): MediaFile[] {
-    let targetUserId = userIdOrEmail;
-    if (userIdOrEmail.includes('@')) {
-      const u = this.findUserByEmail(userIdOrEmail);
-      if (u) targetUserId = u.id;
-    }
-    const savedMediaIds = this.data.saves
-      .filter(s => s.userId === targetUserId || s.userId === userIdOrEmail)
-      .map(s => s.mediaId);
-    return this.data.media_files.filter(m => savedMediaIds.includes(m.id));
+    const u = this.findUserByIdentifier(userIdOrEmail);
+    const aliasSet = this.getUserAliasIds(u, userIdOrEmail);
+    const savedMediaIds = new Set(
+      this.data.saves
+        .filter(s => aliasSet.has(String(s.userId || '').toLowerCase()))
+        .map(s => s.mediaId)
+    );
+    return this.data.media_files.filter(m => savedMediaIds.has(m.id));
   }
 
   // ---------------- SEARCH HISTORY ---------------- //
@@ -2512,14 +2890,26 @@ class Database {
       ? videos.slice((Math.max(1, page) - 1) * limit, (Math.max(1, page) - 1) * limit + limit)
       : videos;
 
+    const viewerUser = currentUserId ? this.findUserByIdentifier(currentUserId) : undefined;
+    const viewerAliasSet = currentUserId ? this.getUserAliasIds(viewerUser, currentUserId) : new Set<string>();
+
     return paginated.map(video => {
       // Resolve latest user profile dynamically from users table (Single Source of Truth)
-      const creator = this.findUserById(video.userId) || this.findUserByEmail(video.userEmail || '');
+      const creator = this.findUserByIdentifier(video.userId) || this.findUserByEmail(video.userEmail || '');
+      const creatorAliasSet = this.getUserAliasIds(creator, video.userId);
       const creatorName = creator?.name || video.userName || 'Masti Creator';
       const creatorUsername = creator?.username || (creator?.email ? creator.email.split('@')[0] : `user_${(video.userId || 'guest').slice(0, 6)}`);
       const creatorAvatar = (creator as any)?.avatarUrl || video.userAvatar || '';
-      const creatorFollowsCount = this.data.follows.filter(f => f.followingId === (creator?.id || video.userId)).length;
-      const creatorFollowingCount = this.data.follows.filter(f => f.followerId === (creator?.id || video.userId)).length;
+      const creatorFollowsCount = new Set(
+        this.data.follows
+          .filter(f => creatorAliasSet.has(String(f.followingId || '').toLowerCase()))
+          .map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
+      ).size;
+      const creatorFollowingCount = new Set(
+        this.data.follows
+          .filter(f => creatorAliasSet.has(String(f.followerId || '').toLowerCase()))
+          .map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
+      ).size;
       const followersCount = Math.max(creator?.followersCount || 0, creatorFollowsCount);
       const followingCount = Math.max(creator?.followingCount || 0, creatorFollowingCount);
 
@@ -2530,9 +2920,18 @@ class Database {
       const savesCount = this.data.saves.filter(s => s.mediaId === video.id).length;
       const viewsCount = video.viewsCount || 0;
 
-      const isLiked = currentUserId ? this.data.likes.some(l => l.mediaId === video.id && l.userId === currentUserId) : false;
-      const isSaved = currentUserId ? this.data.saves.some(s => s.mediaId === video.id && s.userId === currentUserId) : false;
-      const isFollowing = currentUserId && creator ? this.data.follows.some(f => f.followerId === currentUserId && f.followingId === creator.id) : false;
+      const isLiked = currentUserId
+        ? this.data.likes.some(l => l.mediaId === video.id && viewerAliasSet.has(String(l.userId || '').toLowerCase()))
+        : false;
+      const isSaved = currentUserId
+        ? this.data.saves.some(s => s.mediaId === video.id && viewerAliasSet.has(String(s.userId || '').toLowerCase()))
+        : false;
+      const isFollowing = currentUserId
+        ? this.data.follows.some(
+            f => viewerAliasSet.has(String(f.followerId || '').toLowerCase()) &&
+                 creatorAliasSet.has(String(f.followingId || '').toLowerCase())
+          )
+        : false;
 
       let fullVideoUrl = video.fileUrl || '';
       if (fullVideoUrl.startsWith('/') && baseUrl) {
