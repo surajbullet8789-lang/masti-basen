@@ -5,7 +5,7 @@ import path from 'pathe';
 import fs from '../shims/fs';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
 import { buildQualityOptions } from '../services/videoQuality';
 import { updateOwnProfile } from '../services/profileSync';
 
@@ -78,7 +78,8 @@ router.get('/admob', (_req: Request, res: Response) => {
     const admob = db.getAdMobConfig();
     return res.status(200).json({
       success: true,
-      data: admob
+      data: admob,
+      reelsAdFrequency: admob.adFrequency || 4
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to get AdMob config' });
@@ -86,13 +87,14 @@ router.get('/admob', (_req: Request, res: Response) => {
 });
 
 // POST /api/videos/admob - Update Google AdMob config from MastiBase
-router.post('/admob', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post('/admob', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const updated = db.updateAdMobConfig(req.body);
+    const updated = db.updateAdMobConfig(req.body || {});
     return res.status(200).json({
       success: true,
       message: 'Google AdMob settings updated successfully! Changes will reflect live in Masti Video App.',
-      data: updated
+      data: updated,
+      reelsAdFrequency: updated.adFrequency || 4
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to update AdMob config' });
@@ -236,8 +238,10 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 
     const enriched = items.map(item => {
       const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
+      const counts = db.getMediaEngagementCounts(item.id);
       return {
         ...item,
+        ...counts,
         url: item.fileUrl.startsWith('/') ? `${baseUrl}${item.fileUrl}` : item.fileUrl,
         videoUrl: item.fileUrl.startsWith('/') ? `${baseUrl}${item.fileUrl}` : item.fileUrl,
         thumbnailUrl: item.posterUrl ? (item.posterUrl.startsWith('/') ? `${baseUrl}${item.posterUrl}` : item.posterUrl) : item.fileUrl,
@@ -863,12 +867,29 @@ router.get('/social/monetization', authenticate, (req: AuthenticatedRequest, res
 
 router.post('/social/monetization/payout', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { amount, method, accountInfo } = req.body;
-    if (!amount || !accountInfo) {
-      return res.status(400).json({ success: false, error: 'amount and accountInfo (UPI / Bank Details) are required' });
+    const { amount, method, accountInfo, accountHolderName, bankName, accountNumber, ifsc, upiId } = req.body;
+    if (!amount || (!accountInfo && !accountNumber && !upiId)) {
+      return res.status(400).json({ success: false, error: 'amount and account details (Account Number & IFSC or UPI ID) are required' });
     }
 
-    const payout = db.requestPayout(req.user!.id, Number(amount), method || 'upi', accountInfo);
+    const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank_transfer' : 'upi';
+    const payout = db.requestPayout(
+      req.user!.id,
+      Number(amount),
+      cleanMethod,
+      typeof accountInfo === 'string' ? accountInfo : '',
+      {
+        accountHolderName: accountHolderName ? String(accountHolderName).trim() : req.user!.name,
+        bankName: bankName ? String(bankName).trim() : undefined,
+        accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
+        ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
+        upiId: upiId ? String(upiId).trim() : undefined,
+        userName: req.user!.name,
+        userEmail: req.user!.email,
+        avatarUrl: (req.user as any)?.avatarUrl,
+        allowAppManagedBalance: true
+      }
+    );
     return res.status(201).json({ success: true, message: 'Payout requested successfully', data: payout });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });

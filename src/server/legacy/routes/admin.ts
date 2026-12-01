@@ -1,7 +1,8 @@
 // @ts-nocheck
 import { Router, Request, Response } from '../shims/express';
+import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, requireAdmin } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, requireAdmin, JWT_SECRET } from '../middleware/auth';
 
 const router = Router();
 
@@ -98,6 +99,45 @@ router.post('/users/:id/avatar', authenticate, requireAdmin, (req: Authenticated
   }
 });
 
+// Update User ID, DP (avatarUrl), Name, Username & Bio
+router.post('/users/:id/identity', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { newUserId, name, username, avatarUrl, bio } = req.body || {};
+    const result = db.updateUserIdentity(id, { newUserId, name, username, avatarUrl, bio });
+    if (!result.success || !result.user) {
+      return res.status(result.error === 'User not found' ? 404 : 400).json({
+        success: false,
+        error: result.error || 'Failed to update user identity'
+      });
+    }
+
+    const updatedUser = result.user;
+    const isSelf =
+      req.user?.id === result.oldUserId ||
+      req.user?.id === updatedUser.id ||
+      (req.user?.email && updatedUser.email && req.user.email.toLowerCase() === updatedUser.email.toLowerCase());
+
+    const token = isSelf
+      ? jwt.sign(
+          { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
+          JWT_SECRET,
+          { expiresIn: '60d' }
+        )
+      : undefined;
+
+    return res.json({
+      success: true,
+      message: 'User ID aur DP successfully update ho gaya!',
+      data: updatedUser,
+      user: updatedUser,
+      ...(token ? { token } : {})
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to update user identity' });
+  }
+});
+
 // Update User Monetization Status & Balance
 router.post('/users/:id/monetization', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -169,9 +209,9 @@ router.get('/payouts', authenticate, (req: AuthenticatedRequest, res: Response) 
       const user = db.findUserById(p.userId) || db.findUserByEmail(p.userId);
       return {
         ...p,
-        userName: user?.name || 'Masti Creator',
-        userEmail: user?.email || 'creator@masti.app',
-        avatarUrl: (user as any)?.avatarUrl || ''
+        userName: p.userName || user?.name || p.accountHolderName || 'Masti Creator',
+        userEmail: p.userEmail || user?.email || 'creator@masti.app',
+        avatarUrl: p.avatarUrl || (user as any)?.avatarUrl || ''
       };
     });
 
@@ -188,27 +228,86 @@ router.get('/payouts', authenticate, (req: AuthenticatedRequest, res: Response) 
 router.post('/payouts/:id/status', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const { status, transactionRef } = req.body; // status is 'completed' or 'rejected'
+    const { status, transactionRef, reason, message } = req.body; // status is 'completed' or 'rejected'
 
     if (!status || (status !== 'completed' && status !== 'rejected')) {
       return res.status(400).json({ success: false, error: "Status must be 'completed' or 'rejected'" });
     }
 
-    const updated = db.updatePayoutStatus(id, status, transactionRef);
+    const noteOrReason = typeof message === 'string' && message.trim()
+      ? message.trim()
+      : (typeof reason === 'string' && reason.trim() ? reason.trim() : undefined);
+
+    const updated = db.updatePayoutStatus(id, status, transactionRef, noteOrReason);
     const user = db.findUserById(updated.userId);
 
     return res.json({
       success: true,
       message: `Withdrawal request successfully ${status}`,
+      deliveredMessage: (updated as any).adminMessage || '',
       data: {
         ...updated,
-        userName: user?.name || 'Masti Creator',
-        userEmail: user?.email || 'creator@masti.app',
-        avatarUrl: (user as any)?.avatarUrl || ''
+        userName: updated.userName || user?.name || updated.accountHolderName || 'Masti Creator',
+        userEmail: updated.userEmail || user?.email || 'creator@masti.app',
+        avatarUrl: updated.avatarUrl || (user as any)?.avatarUrl || ''
       }
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to update payout status' });
+  }
+});
+
+// Delete withdrawal request
+router.delete('/payouts/:id', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    if (!id || typeof id !== 'string') {
+      return res.status(400).json({ success: false, error: 'Valid payout ID is required' });
+    }
+    db.deletePayout(id);
+    return res.json({
+      success: true,
+      message: 'Withdrawal request deleted successfully'
+    });
+  } catch (err: any) {
+    const status = err?.message?.toLowerCase().includes('not found') ? 404 : 500;
+    return res.status(status).json({ success: false, error: err.message || 'Failed to delete payout request' });
+  }
+});
+
+// Bulk delete withdrawal requests (e.g. clearing approved/paid payouts)
+router.post('/payouts/bulk-delete', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 500) {
+      return res.status(400).json({ success: false, error: 'Provide between 1 and 500 payout IDs to delete' });
+    }
+    const ids = rawIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0);
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'No valid payout IDs provided' });
+    }
+    const deletedCount = db.deletePayouts(ids);
+    return res.json({
+      success: true,
+      deletedCount,
+      message: `${deletedCount} withdrawal request(s) deleted successfully`
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to delete payout requests' });
+  }
+});
+
+// Create an example withdrawal request for admin preview/testing
+router.post('/payouts/example', authenticate, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const example = db.createExamplePayout();
+    return res.status(201).json({
+      success: true,
+      message: 'Example withdrawal request added successfully',
+      data: example
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to create example payout request' });
   }
 });
 

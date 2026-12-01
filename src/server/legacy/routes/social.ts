@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { Router, Request, Response } from '../shims/express';
 import { db } from '../db';
-import { AuthenticatedRequest, optionalAuth } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
 import { buildQualityOptions } from '../services/videoQuality';
 
 const router = Router();
@@ -12,10 +12,24 @@ const getBaseUrl = (req: any) => {
   return host ? `${proto}://${host}` : '';
 };
 
-// Helper to extract authenticated user or fallback to query/body
-function getRequester(req: Request) {
-  const userId = (req.body?.userId || req.query?.userId || req.headers['x-user-id'] || 'usr_anonymous') as string;
-  const userName = (req.body?.userName || req.query?.userName || req.headers['x-user-name'] || 'Masti User') as string;
+// Helper to extract authenticated user or resolve email/id to canonical userId
+function resolveCanonicalUserId(rawId?: string): string {
+  if (!rawId) return 'usr_anonymous';
+  const trimmed = String(rawId).trim();
+  if (!trimmed || trimmed === 'usr_anonymous') return 'usr_anonymous';
+  if (trimmed.includes('@')) {
+    const u = db.findOrCreateUserByEmail(trimmed.toLowerCase());
+    return u.id;
+  }
+  const byId = db.findUserById(trimmed);
+  return byId ? byId.id : trimmed;
+}
+
+function getRequester(req: AuthenticatedRequest) {
+  const rawUserId = (req.user?.id || req.body?.userId || req.query?.userId || req.headers['x-user-id'] || 'usr_anonymous') as string;
+  const userId = resolveCanonicalUserId(rawUserId);
+  const resolvedUser = userId !== 'usr_anonymous' ? db.findUserById(userId) : undefined;
+  const userName = (req.body?.userName || req.query?.userName || req.headers['x-user-name'] || req.user?.name || resolvedUser?.name || 'Masti User') as string;
   return { userId, userName };
 }
 
@@ -132,7 +146,11 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
     const isVerified = Boolean(user?.isVerified);
     const followersCount = user?.followersCount || 0;
     const followingCount = user?.followingCount || 0;
+    const postsCount = user?.postsCount ?? user?.totalUploads ?? 0;
     const totalLikes = user?.totalLikesReceived || 0;
+    const totalComments = user?.totalCommentsReceived || 0;
+    const totalShares = user?.totalSharesReceived || 0;
+    const totalSaves = user?.totalSavesReceived || 0;
     const bio = user?.bio || '';
     const avatarUrl = user?.avatarUrl || '';
     const socialLinks = user?.socialLinks || {};
@@ -142,7 +160,11 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
       isVerified,
       followersCount,
       followingCount,
+      postsCount,
       totalLikes,
+      totalComments,
+      totalShares,
+      totalSaves,
       bio,
       avatarUrl,
       socialLinks,
@@ -153,7 +175,11 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
         isVerified,
         followersCount,
         followingCount,
+        postsCount,
         totalLikes,
+        totalComments,
+        totalShares,
+        totalSaves,
         bio,
         avatarUrl,
         socialLinks
@@ -256,7 +282,7 @@ router.get('/stats', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
 // ---------------- LIKES ENDPOINTS ---------------- //
 
 // Toggle Like on Media
-router.post(['/like', '/likes'], (req: Request, res: Response) => {
+router.post(['/like', '/likes'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId } = req.body;
     const { userId, userName } = getRequester(req);
@@ -314,7 +340,7 @@ router.get('/likes/user/:userId', (req: Request, res: Response) => {
 // ---------------- COMMENTS ENDPOINTS ---------------- //
 
 // Add comment to media
-router.post(['/comment', '/comments'], (req: Request, res: Response) => {
+router.post(['/comment', '/comments'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId, userAvatar } = req.body;
     const commentText = (req.body.comment || req.body.text || '').trim();
@@ -378,11 +404,11 @@ router.delete(['/comment/:commentId', '/comments/:commentId'], (req: Request, re
 // ---------------- BOOKMARKS / SAVES ENDPOINTS ---------------- //
 
 // Toggle Bookmark / Save on Media
-router.post(['/bookmark', '/bookmarks', '/save', '/saves'], (req: Request, res: Response) => {
+router.post(['/bookmark', '/bookmarks', '/save', '/saves'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId, userId: bodyUserId } = req.body;
     const { userId: reqUserId } = getRequester(req);
-    let userId = bodyUserId || reqUserId;
+    const userId = bodyUserId ? resolveCanonicalUserId(bodyUserId) : reqUserId;
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -390,11 +416,6 @@ router.post(['/bookmark', '/bookmarks', '/save', '/saves'], (req: Request, res: 
 
     if (!userId || userId === 'usr_anonymous') {
       return res.status(400).json({ success: false, error: 'userId is required to bookmark media' });
-    }
-
-    if (userId.includes('@')) {
-      const u = db.findOrCreateUserByEmail(userId.toLowerCase());
-      userId = u.id;
     }
 
     const result = db.toggleSave(mediaId, userId);
@@ -463,11 +484,11 @@ router.get(['/bookmarks/:email', '/saves/:email'], (req: Request, res: Response)
 // ---------------- SHARES ENDPOINTS ---------------- //
 
 // Record a share
-router.post(['/share', '/shares'], (req: Request, res: Response) => {
+router.post(['/share', '/shares'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId, platform, shareUrl, userId: bodyUserId } = req.body;
     const { userId: reqUserId } = getRequester(req);
-    const userId = bodyUserId || reqUserId || 'anonymous';
+    const userId = bodyUserId ? resolveCanonicalUserId(bodyUserId) : (reqUserId || 'anonymous');
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -505,9 +526,10 @@ router.get('/share/:mediaId', (req: Request, res: Response) => {
 // ---------------- FOLLOWERS / FOLLOWING ENDPOINTS ---------------- //
 
 // Toggle follow a user (supports both body and URL param)
-router.post('/follow/:targetUserId?', (req: Request, res: Response) => {
+router.post('/follow/:targetUserId?', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const followingId = req.params.targetUserId || req.body.followingId || req.body.userId || req.body.targetUserId;
+    const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.userId || req.body.targetUserId;
+    const followingId = rawTargetId ? resolveCanonicalUserId(rawTargetId) : '';
     const followingName = req.body.followingName || req.body.userName;
     const { userId: followerId, userName: followerName } = getRequester(req);
 
@@ -529,7 +551,7 @@ router.post('/follow/:targetUserId?', (req: Request, res: Response) => {
 // Get followers of a user
 router.get('/followers/:userId', (req: Request, res: Response) => {
   try {
-    const { userId } = req.params;
+    const userId = resolveCanonicalUserId(req.params.userId);
     const followers = db.getFollowers(userId);
     return res.json({
       success: true,
@@ -545,7 +567,7 @@ router.get('/followers/:userId', (req: Request, res: Response) => {
 // Get users followed by a user
 router.get('/following/:userId', (req: Request, res: Response) => {
   try {
-    const { userId } = req.params;
+    const userId = resolveCanonicalUserId(req.params.userId);
     const following = db.getFollowing(userId);
     return res.json({
       success: true,
@@ -754,7 +776,7 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
 
     if (identifier === 'config') {
       const admob = db.getAdMobConfig();
-      if (!admob || !admob.appId || !admob.bannerAdUnitId || !admob.interstitialAdUnitId || !admob.rewardedAdUnitId) {
+      if (!admob || !admob.appId) {
         return res.status(404).json({
           success: false,
           error: 'Google AdMob settings are missing. Please configure them in the admin panel.'
@@ -772,7 +794,12 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
             appId: admob.appId,
             bannerAdUnitId: admob.bannerAdUnitId,
             interstitialAdUnitId: admob.interstitialAdUnitId,
-            rewardedAdUnitId: admob.rewardedAdUnitId
+            rewardedAdUnitId: admob.rewardedAdUnitId,
+            nativeAdUnitId: admob.nativeAdUnitId,
+            appOpenAdUnitId: admob.appOpenAdUnitId || '',
+            customAdUnits: admob.customAdUnits || [],
+            adFrequency: admob.adFrequency || 4,
+            reelsAdFrequency: admob.adFrequency || 4
           }
         }
       });
@@ -786,6 +813,7 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
       walletBalance: monetization.walletBalance,
       totalEarnings: monetization.totalEarnings,
       rpm: monetization.rpm,
+      ratePer10kViews: monetization.ratePer10kViews,
       totalViews: monetization.totalViews,
       monetizedViews: monetization.monetizedViews,
       cpm: monetization.cpm,
@@ -802,7 +830,12 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
         interstitialAdUnitId: admob.interstitialAdUnitId,
         rewardedAdUnitId: admob.rewardedAdUnitId,
         nativeAdUnitId: admob.nativeAdUnitId,
+        appOpenAdUnitId: admob.appOpenAdUnitId || '',
+        customAdUnits: admob.customAdUnits || [],
+        adFrequency: admob.adFrequency || 4,
         reelsAdFrequency: admob.adFrequency || 4,
+        earningRatePer10kViews: admob.earningRatePer10kViews ?? 100,
+        earningRatePer1000Views: admob.earningRatePer1000Views ?? 10,
         testMode: Boolean(admob.testMode)
       },
       bankDetails: monetization.bankDetails,
@@ -815,28 +848,37 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
   }
 });
 
-// Control / Toggle / Update Monetization for a user (Enable/Disable creator earnings from MastiBase)
+// Control / Toggle / Update Monetization for a user (Enable/Disable creator earnings & rates from MastiBase)
 router.post([
   '/monetization/control/:identifier',
   '/monetization/toggle/:identifier',
   '/monetization/:identifier/toggle',
   '/user/:identifier/monetization',
   '/user/:identifier/monetize-toggle'
-], (req: Request, res: Response) => {
+], authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
-    const isEnabled = req.body.isEnabled !== undefined ? Boolean(req.body.isEnabled) : (req.body.monetizationStatus === 'active');
-    const updatePayload = {
-      ...req.body,
-      isEnabled,
-      monetizationStatus: req.body.monetizationStatus || (isEnabled ? 'active' : 'disabled')
-    };
+    const body = req.body || {};
+    const updatePayload: any = { ...body };
+    if (body.isEnabled !== undefined) {
+      updatePayload.isEnabled = Boolean(body.isEnabled);
+      if (!body.monetizationStatus) {
+        updatePayload.monetizationStatus = updatePayload.isEnabled ? 'active' : 'disabled';
+      }
+    } else if (body.monetizationStatus !== undefined) {
+      updatePayload.monetizationStatus = body.monetizationStatus;
+      updatePayload.isEnabled = body.monetizationStatus === 'active' || body.monetizationStatus === 'approved';
+    }
     const updated = db.updateUserMonetization(identifier, updatePayload);
     return res.json({
       success: true,
-      message: `Monetization for ${identifier} is now ${updated.isEnabled ? 'ENABLED (ACTIVE)' : 'DISABLED (AdMob-Only / Owner Earns 100%)'}`,
+      message: `Monetization for ${identifier} updated (Wallet: ₹${updated.walletBalance.toFixed(2)}, 10k Rate: ₹${Number(updated.ratePer10kViews ?? 100).toFixed(2)})`,
       isEnabled: updated.isEnabled,
       monetizationStatus: updated.monetizationStatus,
+      ratePer10kViews: updated.ratePer10kViews,
+      rpm: updated.rpm,
+      walletBalance: updated.walletBalance,
+      totalEarnings: updated.totalEarnings,
       data: updated
     });
   } catch (err: any) {
@@ -844,27 +886,83 @@ router.post([
   }
 });
 
-// Request withdrawal / payout
-router.post('/monetization/payout', (req: Request, res: Response) => {
+// Request withdrawal / payout from Masti Video App
+router.post(['/monetization/payout', '/payout', '/withdraw'], (req: Request, res: Response) => {
   try {
-    const { userId, amount, method, accountInfo } = req.body;
+    const {
+      userId: rawUserId,
+      email,
+      userName,
+      userAvatar,
+      amount,
+      method,
+      accountInfo,
+      accountHolderName,
+      bankName,
+      accountNumber,
+      ifsc,
+      upiId
+    } = req.body;
+    const reqUser = getRequester(req as any);
+    const targetUserId = (rawUserId && rawUserId !== 'usr_anonymous')
+      ? resolveCanonicalUserId(rawUserId)
+      : (email && email.includes('@'))
+      ? resolveCanonicalUserId(email)
+      : reqUser.userId;
 
-    if (!userId || !amount || !accountInfo) {
-      return res.status(400).json({ success: false, error: 'userId, amount, and accountInfo (UPI ID/Bank Details) are required' });
+    if (!targetUserId || targetUserId === 'usr_anonymous') {
+      return res.status(400).json({ success: false, error: 'User identification (userId or email) is required' });
     }
 
-    if (Number(amount) <= 0) {
+    if (!amount || Number(amount) <= 0) {
       return res.status(400).json({ success: false, error: 'Payout amount must be greater than 0' });
     }
 
-    const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank' : 'upi';
+    // Ensure user exists in MastiBase so request appears with full name/email/avatar in Withdrawal Requests
+    if (!db.findUserById(targetUserId)) {
+      db.syncUserFromApp({
+        userId: targetUserId,
+        userName: userName || accountHolderName || (email ? String(email).split('@')[0] : 'Masti App Creator'),
+        email: email ? String(email).trim() : undefined,
+        userAvatar: userAvatar ? String(userAvatar).trim() : undefined
+      });
+    }
+
+    const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank_transfer' : 'upi';
+
+    // Must have at least accountInfo or accountNumber or upiId
+    if (!accountInfo && !accountNumber && !upiId) {
+      return res.status(400).json({
+        success: false,
+        error: cleanMethod === 'bank_transfer'
+          ? 'Bank Account Number aur IFSC code avashyak hain.'
+          : 'UPI ID avashyak hai.'
+      });
+    }
+
     const cleanAccountInfo = typeof accountInfo === 'object' ? JSON.stringify(accountInfo) : String(accountInfo || '');
 
-    const payout = db.requestPayout(userId, Number(amount), cleanMethod as any, cleanAccountInfo);
-    const updatedMonetization = db.getMonetizationData(userId);
+    const payout = db.requestPayout(
+      targetUserId,
+      Number(amount),
+      cleanMethod as any,
+      cleanAccountInfo,
+      {
+        accountHolderName: accountHolderName ? String(accountHolderName).trim() : (userName ? String(userName).trim() : undefined),
+        bankName: bankName ? String(bankName).trim() : undefined,
+        accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
+        ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
+        upiId: upiId ? String(upiId).trim() : undefined,
+        userName: userName ? String(userName).trim() : undefined,
+        userEmail: email ? String(email).trim() : undefined,
+        avatarUrl: userAvatar ? String(userAvatar).trim() : undefined,
+        allowAppManagedBalance: true
+      }
+    );
+    const updatedMonetization = db.getMonetizationData(targetUserId);
     return res.status(201).json({
       success: true,
-      message: `Withdrawal of ₹${Number(amount).toFixed(2)} processed successfully via ${cleanMethod.toUpperCase()}!`,
+      message: `Withdrawal request of ₹${Number(amount).toFixed(2)} received via ${cleanMethod === 'bank_transfer' ? 'BANK TRANSFER' : 'UPI'} and sent for Admin approval!`,
       walletBalance: updatedMonetization.walletBalance,
       totalEarnings: updatedMonetization.totalEarnings,
       payout,
