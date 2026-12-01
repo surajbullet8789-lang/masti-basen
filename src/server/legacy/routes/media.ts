@@ -7,9 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
 import { MediaType } from '@/legacy-app/types';
-import { buildQualityOptions, normalizeQuality } from '../services/videoQuality';
-
-const REAL_QUALITY_LEVELS = ['260p', '360p', '460p', '720p', '1080p'];
+import { buildQualityOptions, extractVideoMetadata, normalizeQuality, verifyAndSaveQualityMp4 } from '../services/videoQuality';
 
 const router = Router();
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -90,8 +88,12 @@ const enrichMediaItem = (item: any, req: any) => {
     ? buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles)
     : { qualities: undefined, qualityUrls: undefined };
 
+  const counts = db.getMediaEngagementCounts(item.id);
+
   return {
     ...item,
+    ...counts,
+    viewsCount: item.viewsCount || 0,
     url: fullUrl,
     fileUrl: fullUrl,
     videoUrl: item.mediaType === 'video' ? fullUrl : undefined,
@@ -107,16 +109,18 @@ const enrichMediaItem = (item: any, req: any) => {
 };
 
 // 1. Upload Media (public, accepts any field name, single or batch, x-api-key or optionalAuth)
-router.post('/upload', optionalAuth, upload.any(), (req: AuthenticatedRequest, res: Response) => {
+router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawFiles = (req.files as Express.Multer.File[]) || [];
     const singleFile = req.file as Express.Multer.File | undefined;
     let allFiles = singleFile ? [singleFile, ...rawFiles] : rawFiles;
 
-    const rawEmail = (req.body.userEmail as string) || (req.body.email as string) || req.user?.email;
-    let userId = (req.body.userId as string) || req.user?.id || 'usr_anonymous';
-    let userName = (req.body.userName as string) || (req.body.name as string) || req.user?.name || 'Masti Creator';
-    let userAvatar = (req.body.userAvatar as string) || (req.body.avatarUrl as string) || (req.user as any)?.avatarUrl;
+    const suppliedUserId = (req.body.userId as string) || (req.body.uid as string) || (req.body.firebaseUid as string) || (req.headers['x-user-id'] as string);
+    const isPersonalBearer = req.authMethod === 'bearer' && Boolean(req.user?.id);
+    const rawEmail = (req.body.userEmail as string) || (req.body.email as string) || (isPersonalBearer || !suppliedUserId ? req.user?.email : undefined);
+    let userId = (isPersonalBearer ? req.user!.id : (suppliedUserId || req.user?.id)) || 'usr_anonymous';
+    let userName = (req.body.userName as string) || (req.body.name as string) || (isPersonalBearer || !suppliedUserId ? req.user?.name : undefined) || 'Masti Creator';
+    let userAvatar = (req.body.userAvatar as string) || (req.body.avatarUrl as string) || (isPersonalBearer || !suppliedUserId ? (req.user as any)?.avatarUrl : undefined);
     let userEmail: string | undefined = undefined;
 
     if (rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) {
@@ -125,6 +129,14 @@ router.post('/upload', optionalAuth, upload.any(), (req: AuthenticatedRequest, r
       userId = syncedUser.id;
       userName = syncedUser.name;
       userAvatar = (syncedUser as any).avatarUrl || userAvatar;
+    } else if (userId && userId !== 'usr_anonymous') {
+      const ensured = db.ensureAppUser({ userId, userName, userAvatar });
+      if (ensured) {
+        userId = ensured.id;
+        userName = ensured.name || userName;
+        userEmail = ensured.email;
+        userAvatar = (ensured as any).avatarUrl || userAvatar;
+      }
     }
 
     const videoUrlLink = (req.body.videoUrl || req.body.url || req.body.videoLink) as string;
@@ -223,7 +235,7 @@ router.post('/upload', optionalAuth, upload.any(), (req: AuthenticatedRequest, r
       }
     }
 
-    const uploadedMedia = allFiles.map((file, index) => {
+    const uploadedMedia = await Promise.all(allFiles.map(async (file, index) => {
       const isVideo = file.mimetype.startsWith('video/') || 
                       file.originalname.match(/\.(mp4|webm|mov|mkv|avi|ogv)$/i);
       const isAudio = file.mimetype.startsWith('audio/') || 
@@ -232,9 +244,17 @@ router.post('/upload', optionalAuth, upload.any(), (req: AuthenticatedRequest, r
       const fileUrl = getPublicFileUrl(req, file.filename);
 
       const specificMeta = metaMap[file.originalname] || metaMap[String(index)] || {};
-      const duration = specificMeta.duration || (req.body.duration ? parseFloat(req.body.duration) : undefined);
-      const width = specificMeta.width || (req.body.width ? parseInt(req.body.width, 10) : undefined);
-      const height = specificMeta.height || (req.body.height ? parseInt(req.body.height, 10) : undefined);
+      let duration = specificMeta.duration || (req.body.duration ? parseFloat(req.body.duration) : undefined);
+      let width = specificMeta.width || (req.body.width ? parseInt(req.body.width, 10) : undefined);
+      let height = specificMeta.height || (req.body.height ? parseInt(req.body.height, 10) : undefined);
+      let sourceShortSide = width && height ? Math.min(width, height) : undefined;
+      if (isVideo && (!width || !height || !duration)) {
+        const probed = await extractVideoMetadata((file as any)._file);
+        width = width || probed.width;
+        height = height || probed.height;
+        duration = duration || probed.duration;
+        sourceShortSide = sourceShortSide || probed.sourceShortSide;
+      }
       const posterUrl = specificMeta.posterUrl || req.body.posterUrl || undefined;
 
       const perItem = itemDetailsMap[file.originalname] || itemDetailsMap[String(index)] || {};
@@ -308,21 +328,16 @@ router.post('/upload', optionalAuth, upload.any(), (req: AuthenticatedRequest, r
         duration,
         width,
         height,
+        sourceShortSide,
+        qualityFiles: isVideo ? {} : undefined,
+        qualityStatus: isVideo ? 'pending' : undefined,
         posterUrl,
         tags: itemTags.length > 0 ? itemTags : [mediaType, 'upload'],
         folder
       });
 
-      if (mediaType === 'video') {
-        ['260p', '360p', '460p', '720p', '1080p'].forEach(q => {
-          try {
-            resolveQualityFile(file.filename, q);
-          } catch {}
-        });
-      }
-
       return enrichMediaItem(created, req);
-    });
+    }));
 
     const firstItem = uploadedMedia[0];
 
@@ -459,7 +474,7 @@ router.get('/user/by-email/:email', optionalAuth, (req: AuthenticatedRequest, re
         id: user.id,
         name: user.name,
         email: user.email,
-        avatarUrl: (user as any).avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user.name)}`,
+        avatarUrl: (user as any).avatarUrl || '',
         role: user.role,
         apiKey: user.apiKey,
         followersCount: user.followersCount || 0
@@ -489,7 +504,7 @@ router.get('/search', optionalAuth, (req: AuthenticatedRequest, res: Response) =
     const results = db.getAllMedia({
       search: q,
       mediaType: type
-    });
+    }).map(item => enrichMediaItem(item, req));
 
     return res.json({
       success: true,
@@ -515,7 +530,7 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 
     return res.json({
       success: true,
-      data: item
+      data: enrichMediaItem(item, req)
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: 'Failed to retrieve media details' });
@@ -550,6 +565,9 @@ router.get('/stream/:id', (req, res) => {
     if (quality !== 'auto') {
       return res.status(409).json({ success: false, error: 'Selected quality is not ready', quality, availableQualities: Object.keys(item.qualityFiles || {}) });
     }
+    if (item.fileUrl && item.fileUrl.startsWith('http') && (!item.storedName || item.storedName.startsWith('external_'))) {
+      return res.redirect(item.fileUrl);
+    }
     if (item.storedName) {
       return res.redirect(`${base}/uploads/${encodeURIComponent(item.storedName)}`);
     }
@@ -574,34 +592,18 @@ router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequ
       return res.status(403).json({ success: false, error: 'Not allowed' });
     }
     const quality = req.params.quality;
-    if (!REAL_QUALITY_LEVELS.includes(quality)) {
-      return res.status(400).json({ success: false, error: 'Invalid quality' });
-    }
     const fd: FormData | undefined = (req as any)._formData;
     let file: File | undefined;
     fd?.forEach((v) => { if (!file && typeof v !== 'string') file = v as File; });
-    if (!file || file.size < 1000) {
-      return res.status(400).json({ success: false, error: 'Quality file missing' });
+
+    const saved = await verifyAndSaveQualityMp4(item, quality, file, (req as any)._saveUpload);
+    if (!saved.ok) {
+      return res.status(saved.status).json({ success: false, error: saved.error });
     }
-    // Pure metadata parsing works on the hosted runtime; never trust a filename or client dimensions.
-    const { Input, BlobSource, MP4 } = await import('mediabunny');
-    const input = new Input({ source: new BlobSource(file), formats: [MP4] });
-    let dimensions;
-    try {
-      const track = await input.getPrimaryVideoTrack();
-      if (!track) return res.status(400).json({ success: false, error: 'MP4 video track missing' });
-      dimensions = { width: await track.getDisplayWidth(), height: await track.getDisplayHeight() };
-      if (Math.min(dimensions.width, dimensions.height) !== parseInt(quality, 10)) {
-        return res.status(400).json({ success: false, error: 'File resolution does not match selected quality' });
-      }
-    } finally { input.dispose(); }
-    const ext = path.extname(item.storedName || '');
-    const baseName = path.basename(item.storedName || item.id, ext);
-    const name = `qualities/${baseName}_${quality}.mp4`;
-    await (req as any)._saveUpload(name, file, 'video/mp4');
+
     const updated = db.updateMediaFile(item.id, {
-      qualityFiles: { ...(item.qualityFiles || {}), [quality]: name },
-      qualitySizes: { ...(item.qualitySizes || {}), [quality]: file.size }
+      qualityFiles: { ...(item.qualityFiles || {}), [quality]: saved.storedName },
+      qualitySizes: { ...(item.qualitySizes || {}), [quality]: saved.size }
     } as any);
     return res.json({ success: true, data: enrichMediaItem(updated, req) });
   } catch (err: any) {

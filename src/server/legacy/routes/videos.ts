@@ -5,8 +5,8 @@ import path from 'pathe';
 import fs from '../shims/fs';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
-import { buildQualityOptions } from '../services/videoQuality';
+import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
+import { buildQualityOptions, extractVideoMetadata, verifyAndSaveQualityMp4 } from '../services/videoQuality';
 import { updateOwnProfile } from '../services/profileSync';
 
 const router = Router();
@@ -41,6 +41,28 @@ const getBaseUrl = (req: any) => {
   return host ? `${proto}://${host}` : '';
 };
 
+const getActingUser = (req: AuthenticatedRequest) => {
+  const suppliedActor = (
+    req.body?.userId ||
+    req.body?.uid ||
+    req.body?.firebaseUid ||
+    req.query?.userId ||
+    req.headers['x-user-id']
+  ) as string | undefined;
+
+  if (req.authMethod === 'apiKey' && suppliedActor) {
+    const resolvedId = db.resolveCanonicalUserId(suppliedActor);
+    const ensured = db.ensureAppUser({
+      userId: resolvedId,
+      userName: req.body?.userName || req.body?.name || (req.headers['x-user-name'] as string),
+      userAvatar: req.body?.userAvatar || req.body?.avatarUrl,
+      email: req.body?.userEmail || req.body?.email
+    });
+    if (ensured) return ensured;
+  }
+  return req.user!;
+};
+
 // ==========================================
 // 1. VIDEO FEED & UPLOADS
 // ==========================================
@@ -50,7 +72,7 @@ router.get('/feed', optionalAuth, (req: AuthenticatedRequest, res: Response) => 
   try {
     const page = parseInt(req.query.page as string, 10) || 1;
     const limitQuery = req.query.limit ? parseInt(req.query.limit as string, 10) : 0; // 0 = unlimited
-    const currentUserId = req.user?.id;
+    const currentUserId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id;
     const baseUrl = getBaseUrl(req);
 
     const feed = db.getVideoFeed(currentUserId, limitQuery, page, baseUrl);
@@ -87,7 +109,7 @@ router.get('/admob', (_req: Request, res: Response) => {
 });
 
 // POST /api/videos/admob - Update Google AdMob config from MastiBase
-router.post('/admob', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+router.post('/admob', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const updated = db.updateAdMobConfig(req.body || {});
     return res.status(200).json({
@@ -102,7 +124,7 @@ router.post('/admob', authenticate, requireAdmin, (req: AuthenticatedRequest, re
 });
 
 // POST /api/videos/upload - Upload video with Bearer Token (Firebase Auth / MastiBase Auth)
-router.post('/upload', authenticate, upload.any(), (req: AuthenticatedRequest, res: Response) => {
+router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawFiles = (req.files as Express.Multer.File[]) || [];
     const singleFile = req.file as Express.Multer.File | undefined;
@@ -115,16 +137,24 @@ router.post('/upload', authenticate, upload.any(), (req: AuthenticatedRequest, r
       });
     }
 
-    const user = req.user!;
+    const user = getActingUser(req);
     const baseUrl = getBaseUrl(req);
     const videoFile = allFiles.find(f => f.mimetype.startsWith('video/') || f.originalname.match(/\.(mp4|webm|mov|mkv|avi|ogv)$/i)) || allFiles[0];
     const thumbFile = allFiles.find(f => f !== videoFile && f.mimetype.startsWith('image/'));
 
     const title = req.body.title || req.body.name || path.basename(videoFile.originalname, path.extname(videoFile.originalname));
     const caption = req.body.caption || req.body.description || '';
-    const duration = req.body.duration ? parseFloat(req.body.duration) : undefined;
-    const width = req.body.width ? parseInt(req.body.width, 10) : undefined;
-    const height = req.body.height ? parseInt(req.body.height, 10) : undefined;
+    let duration = req.body.duration ? parseFloat(req.body.duration) : undefined;
+    let width = req.body.width ? parseInt(req.body.width, 10) : undefined;
+    let height = req.body.height ? parseInt(req.body.height, 10) : undefined;
+    let sourceShortSide = width && height ? Math.min(width, height) : undefined;
+    if (!width || !height || !duration) {
+      const probed = await extractVideoMetadata((videoFile as any)._file);
+      width = width || probed.width;
+      height = height || probed.height;
+      duration = duration || probed.duration;
+      sourceShortSide = sourceShortSide || probed.sourceShortSide;
+    }
     const visibility = (req.body.visibility as 'public' | 'private' | 'unlisted') || 'public';
     const commentsEnabled = req.body.commentsEnabled !== 'false' && req.body.commentsEnabled !== false;
     const duetEnabled = req.body.duetEnabled !== 'false' && req.body.duetEnabled !== false;
@@ -180,6 +210,9 @@ router.post('/upload', authenticate, upload.any(), (req: AuthenticatedRequest, r
       duration,
       width,
       height,
+      sourceShortSide,
+      qualityFiles: {},
+      qualityStatus: 'pending',
       visibility,
       commentsEnabled,
       duetEnabled,
@@ -196,6 +229,8 @@ router.post('/upload', authenticate, upload.any(), (req: AuthenticatedRequest, r
     // Award initial creator monetization event
     db.recordMediaView(createdMedia.id, user.id);
 
+    const { qualities, qualityUrls } = buildQualityOptions(createdMedia.id, baseUrl, createdMedia.width, createdMedia.height, createdMedia.qualityFiles);
+
     return res.status(201).json({
       success: true,
       message: 'Video uploaded and published to MastiBase successfully',
@@ -209,6 +244,12 @@ router.post('/upload', authenticate, upload.any(), (req: AuthenticatedRequest, r
         thumbnailUrl: createdMedia.thumbnailUrl,
         posterUrl: createdMedia.posterUrl,
         duration: createdMedia.duration,
+        width: createdMedia.width,
+        height: createdMedia.height,
+        sourceShortSide: createdMedia.sourceShortSide,
+        qualityStatus: createdMedia.qualityStatus,
+        qualities,
+        qualityUrls,
         createdAt: createdMedia.createdAt,
         visibility: createdMedia.visibility,
         owner: {
@@ -264,7 +305,8 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       return res.status(404).json({ success: false, error: 'Video not found' });
     }
 
-    const creator = db.findUserById(video.userId);
+    const creator = db.findUserByIdentifier(video.userId) || db.findUserByEmail(video.userEmail || '');
+    const counts = db.getMediaEngagementCounts(video.id);
     const baseUrl = getBaseUrl(req);
     const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, video.qualityFiles);
 
@@ -272,6 +314,7 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       success: true,
       data: {
         ...video,
+        ...counts,
         videoUrl: video.fileUrl.startsWith('/') ? `${baseUrl}${video.fileUrl}` : video.fileUrl,
         thumbnailUrl: video.posterUrl ? (video.posterUrl.startsWith('/') ? `${baseUrl}${video.posterUrl}` : video.posterUrl) : video.fileUrl,
         qualities,
@@ -281,13 +324,69 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
           firebaseUid: creator?.firebaseUid,
           name: creator?.name || video.userName,
           username: creator?.username,
-          avatarUrl: (creator as any)?.avatarUrl || video.userAvatar
+          avatarUrl: (creator as any)?.avatarUrl || video.userAvatar || '',
+          bio: (creator as any)?.bio || '',
+          socialLinks: (creator as any)?.socialLinks || {},
+          followersCount: creator?.followersCount || db.getFollowers(creator?.id || video.userId).length,
+          followingCount: creator?.followingCount || db.getFollowing(creator?.id || video.userId).length,
+          isVerified: Boolean(creator?.isVerified)
         }
       }
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// POST /api/videos/:id/quality/:quality - Save verified MP4 resolution variant (260p..1080p)
+router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const item = db.getMediaById(req.params.id);
+    if (!item || item.mediaType !== 'video') {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Not allowed' });
+    }
+    const quality = req.params.quality;
+    const fd: FormData | undefined = (req as any)._formData;
+    let file: File | undefined;
+    fd?.forEach((v) => { if (!file && typeof v !== 'string') file = v as File; });
+
+    const saved = await verifyAndSaveQualityMp4(item, quality, file, (req as any)._saveUpload);
+    if (!saved.ok) {
+      return res.status(saved.status).json({ success: false, error: saved.error });
+    }
+
+    const updated = db.updateMediaFile(item.id, {
+      qualityFiles: { ...(item.qualityFiles || {}), [quality]: saved.storedName },
+      qualitySizes: { ...(item.qualitySizes || {}), [quality]: saved.size }
+    } as any);
+    const baseUrl = getBaseUrl(req);
+    const { qualities, qualityUrls } = buildQualityOptions(updated.id, baseUrl, updated.width, updated.height, updated.qualityFiles);
+    return res.json({ success: true, data: { ...updated, qualities, qualityUrls } });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to save quality' });
+  }
+});
+
+// POST /api/videos/:id/quality-status - Mark quality generation ready or failed
+router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+  const item = db.getMediaById(req.params.id);
+  if (!item) return res.status(404).json({ success: false, error: 'Video not found' });
+  const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+  if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+    return res.status(403).json({ success: false, error: 'Not allowed' });
+  }
+  const status = req.body?.status === 'failed' ? 'failed' : 'ready';
+  const updated = db.updateMediaFile(item.id, {
+    qualityStatus: status,
+    sourceShortSide: Number(req.body?.sourceShortSide) || undefined
+  } as any);
+  const baseUrl = getBaseUrl(req);
+  const { qualities, qualityUrls } = buildQualityOptions(updated.id, baseUrl, updated.width, updated.height, updated.qualityFiles);
+  return res.json({ success: true, data: { ...updated, qualities, qualityUrls } });
 });
 
 // PUT /api/videos/:id - Update video details (Title, Caption, Hashtags, Soundtrack)
@@ -401,8 +500,11 @@ router.put('/social/profile/me', authenticate, (req: AuthenticatedRequest, res: 
         username: updated.username,
         name: updated.name,
         email: updated.email,
-        avatarUrl: (updated as any).avatarUrl,
-        bio: (updated as any).bio,
+        avatarUrl: (updated as any).avatarUrl || '',
+        bio: (updated as any).bio || '',
+        socialLinks: (updated as any).socialLinks || {},
+        followersCount: updated.followersCount || db.getFollowers(updated.id).length,
+        followingCount: updated.followingCount || db.getFollowing(updated.id).length,
         privacySettings: updated.privacySettings,
         notificationSettings: updated.notificationSettings
       }
@@ -415,7 +517,8 @@ router.put('/social/profile/me', authenticate, (req: AuthenticatedRequest, res: 
 // GET /api/videos/social/profile/:userId - Public creator profile
 router.get('/social/profile/:userId', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const profile = db.getUserSyncedProfile(req.params.userId);
+    const resolvedId = db.resolveCanonicalUserId(req.params.userId);
+    const profile = db.getUserSyncedProfile(resolvedId);
     return res.json({
       success: true,
       data: profile
@@ -433,7 +536,8 @@ router.get('/social/profile/:userId', optionalAuth, (req: AuthenticatedRequest, 
 router.post('/social/videos/:videoId/like', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { videoId } = req.params;
-    const result = db.toggleLike(videoId, req.user!.id, req.user!.name);
+    const actor = getActingUser(req);
+    const result = db.toggleLike(videoId, actor.id, actor.name);
     return res.json({
       success: true,
       data: result,
@@ -448,7 +552,8 @@ router.post('/social/videos/:videoId/like', authenticate, (req: AuthenticatedReq
 router.post('/social/videos/:videoId/save', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { videoId } = req.params;
-    const result = db.toggleSave(videoId, req.user!.id);
+    const actor = getActingUser(req);
+    const result = db.toggleSave(videoId, actor.id);
     return res.json({
       success: true,
       data: result,
@@ -462,7 +567,8 @@ router.post('/social/videos/:videoId/save', authenticate, (req: AuthenticatedReq
 // GET /api/videos/social/saves - Get saved videos of current user
 router.get('/social/saves', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const saves = db.getUserSaves(req.user!.id);
+    const actor = getActingUser(req);
+    const saves = db.getUserSaves(actor.id);
     return res.json({
       success: true,
       count: saves.length,
@@ -520,7 +626,10 @@ router.post('/social/videos/:videoId/share', optionalAuth, (req: AuthenticatedRe
   try {
     const { videoId } = req.params;
     const { platform, shareUrl } = req.body;
-    const result = db.recordShare(videoId, req.user?.id, platform, shareUrl);
+    const actorId = req.authMethod === 'bearer' && req.user?.id
+      ? req.user.id
+      : (req.body?.userId || req.headers['x-user-id'] || req.user?.id);
+    const result = db.recordShare(videoId, actorId, platform, shareUrl);
     return res.json({ success: true, data: result });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -551,12 +660,13 @@ router.post('/social/videos/:videoId/comments', authenticate, (req: Authenticate
       return res.status(400).json({ success: false, error: 'Comment text is required' });
     }
 
+    const actor = getActingUser(req);
     const comment = db.addComment(
       videoId,
-      req.user!.id,
-      req.user!.name,
+      actor.id,
+      actor.name,
       text.trim(),
-      (req.user as any).avatarUrl
+      (actor as any).avatarUrl
     );
 
     return res.status(201).json({ success: true, data: comment });
@@ -568,7 +678,8 @@ router.post('/social/videos/:videoId/comments', authenticate, (req: Authenticate
 // DELETE /api/videos/social/comments/:commentId - Delete a comment
 router.delete('/social/comments/:commentId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const deleted = db.deleteComment(req.params.commentId, req.user!.id, req.user!.role === 'admin');
+    const actor = getActingUser(req);
+    const deleted = db.deleteComment(req.params.commentId, actor.id, req.user!.role === 'admin' && req.authMethod === 'bearer');
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Comment not found or unauthorized' });
     }
@@ -585,11 +696,13 @@ router.delete('/social/comments/:commentId', authenticate, (req: AuthenticatedRe
 // GET /api/videos/social/users/:userId/follow-state
 router.get('/social/users/:userId/follow-state', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const targetUserId = req.params.userId;
-    const currentUserId = req.user?.id;
+    const targetUserId = db.resolveCanonicalUserId(req.params.userId);
+    const currentUserId = req.authMethod === 'bearer' && req.user?.id
+      ? req.user.id
+      : ((req.query.viewerId as string) || (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id);
     const followers = db.getFollowers(targetUserId);
     const following = db.getFollowing(targetUserId);
-    const isFollowing = currentUserId ? followers.some(f => f.followerId === currentUserId) : false;
+    const isFollowing = currentUserId ? db.isUserFollowing(currentUserId, targetUserId) : false;
 
     return res.json({
       success: true,
@@ -606,9 +719,10 @@ router.get('/social/users/:userId/follow-state', optionalAuth, (req: Authenticat
 // POST /api/videos/social/users/:userId/follow - Toggle follow
 router.post('/social/users/:userId/follow', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const targetUserId = req.params.userId;
-    const targetUser = db.findUserById(targetUserId);
-    const result = db.toggleFollow(req.user!.id, targetUserId, req.user!.name, targetUser?.name || req.body.followingName);
+    const targetUserId = db.resolveCanonicalUserId(req.params.userId);
+    const targetUser = db.findUserByIdentifier(targetUserId);
+    const actor = getActingUser(req);
+    const result = db.toggleFollow(actor.id, targetUserId, actor.name, targetUser?.name || req.body.followingName);
 
     return res.json({
       success: true,
@@ -623,7 +737,7 @@ router.post('/social/users/:userId/follow', authenticate, (req: AuthenticatedReq
 // GET /api/videos/social/users/:userId/followers
 router.get('/social/users/:userId/followers', (req: Request, res: Response) => {
   try {
-    const followers = db.getFollowers(req.params.userId);
+    const followers = db.getFollowers(db.resolveCanonicalUserId(req.params.userId));
     return res.json({ success: true, count: followers.length, data: followers });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -633,7 +747,7 @@ router.get('/social/users/:userId/followers', (req: Request, res: Response) => {
 // GET /api/videos/social/users/:userId/following
 router.get('/social/users/:userId/following', (req: Request, res: Response) => {
   try {
-    const following = db.getFollowing(req.params.userId);
+    const following = db.getFollowing(db.resolveCanonicalUserId(req.params.userId));
     return res.json({ success: true, count: following.length, data: following });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -884,10 +998,6 @@ router.post('/social/monetization/payout', authenticate, (req: AuthenticatedRequ
         accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
         ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
         upiId: upiId ? String(upiId).trim() : undefined,
-        userName: req.user!.name,
-        userEmail: req.user!.email,
-        avatarUrl: (req.user as any)?.avatarUrl,
-        allowAppManagedBalance: true
       }
     );
     return res.status(201).json({ success: true, message: 'Payout requested successfully', data: payout });

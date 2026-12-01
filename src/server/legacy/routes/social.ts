@@ -12,36 +12,58 @@ const getBaseUrl = (req: any) => {
   return host ? `${proto}://${host}` : '';
 };
 
-// Helper to extract authenticated user or resolve email/id to canonical userId
+// Helper to extract authenticated user or resolve email/id/uid/username to canonical userId
 function resolveCanonicalUserId(rawId?: string): string {
-  if (!rawId) return 'usr_anonymous';
-  const trimmed = String(rawId).trim();
-  if (!trimmed || trimmed === 'usr_anonymous') return 'usr_anonymous';
-  if (trimmed.includes('@')) {
-    const u = db.findOrCreateUserByEmail(trimmed.toLowerCase());
-    return u.id;
-  }
-  const byId = db.findUserById(trimmed);
-  return byId ? byId.id : trimmed;
+  return db.resolveCanonicalUserId(rawId);
 }
 
 function getRequester(req: AuthenticatedRequest) {
-  const rawUserId = (req.user?.id || req.body?.userId || req.query?.userId || req.headers['x-user-id'] || 'usr_anonymous') as string;
+  const suppliedActor = (
+    req.body?.userId ||
+    req.body?.uid ||
+    req.body?.firebaseUid ||
+    req.body?.userEmail ||
+    req.body?.email ||
+    req.query?.userId ||
+    req.headers['x-user-id']
+  ) as string | undefined;
+
+  const isPersonalBearer = req.authMethod === 'bearer' && Boolean(req.user?.id);
+  const rawUserId = (
+    isPersonalBearer
+      ? req.user!.id
+      : (suppliedActor || req.user?.id || 'usr_anonymous')
+  ) as string;
+
   const userId = resolveCanonicalUserId(rawUserId);
-  const resolvedUser = userId !== 'usr_anonymous' ? db.findUserById(userId) : undefined;
-  const userName = (req.body?.userName || req.query?.userName || req.headers['x-user-name'] || req.user?.name || resolvedUser?.name || 'Masti User') as string;
+  const resolvedUser = userId !== 'usr_anonymous' ? db.findUserByIdentifier(userId) : undefined;
+  const userName = (req.body?.userName || req.body?.name || req.query?.userName || req.headers['x-user-name'] || resolvedUser?.name || (!suppliedActor ? req.user?.name : undefined) || 'Masti User') as string;
   return { userId, userName };
 }
 
 // ---------------- TWO-WAY APP SYNC ENDPOINTS ---------------- //
 
 // Sync user profile & data from Masti Video App to Masti Bash Cloud, and return full state
-router.post('/user/sync', (req: Request, res: Response) => {
+const handleUserSync = (req: Request, res: Response) => {
   try {
-    let { userId, userName, userAvatar, email, followersCount, followingCount, bio, socialLinks } = req.body;
+    const body = req.body || {};
+    let userId = body.userId || body.id || body.uid || body.firebaseUid;
+    const firebaseUid = body.firebaseUid || body.uid;
+    let userName = body.userName || body.name;
+    const userAvatar = body.userAvatar !== undefined ? body.userAvatar : body.avatarUrl;
+    const username = body.username;
+    const email = body.email;
+    const bio = body.bio;
+    const socialLinks = body.socialLinks;
+    const followersCount = body.followersCount !== undefined && body.followersCount !== null && body.followersCount !== '' && Number.isFinite(Number(body.followersCount))
+      ? Number(body.followersCount)
+      : undefined;
+    const followingCount = body.followingCount !== undefined && body.followingCount !== null && body.followingCount !== '' && Number.isFinite(Number(body.followingCount))
+      ? Number(body.followingCount)
+      : undefined;
 
-    if (!userId && email && email.includes('@')) {
-      const user = db.findOrCreateUserByEmail(email, userName, userAvatar);
+    if (!userId && email && String(email).includes('@')) {
+      const user = db.findOrCreateUserByEmail(String(email), userName, userAvatar);
       userId = user.id;
       userName = userName || user.name;
     }
@@ -50,45 +72,44 @@ router.post('/user/sync', (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'userId or valid email is required for sync' });
     }
 
-    const effectiveUserId = userId || `usr_${email.replace(/[^a-zA-Z0-9]/g, '_')}`;
+    const effectiveUserId = userId ? String(userId).trim() : `usr_${String(email).replace(/[^a-zA-Z0-9]/g, '_')}`;
 
     const syncedData = db.syncUserFromApp({
       userId: effectiveUserId,
-      userName: userName || 'Masti App Creator',
+      firebaseUid: firebaseUid ? String(firebaseUid).trim() : undefined,
+      username: username ? String(username).trim() : undefined,
+      userName: userName ? String(userName).trim() : '',
       userAvatar,
-      email,
-      followersCount: Number(followersCount) || 0,
-      followingCount: Number(followingCount) || 0,
+      email: email ? String(email).trim() : undefined,
+      followersCount,
+      followingCount,
       bio,
       socialLinks
     });
 
     return res.json({
       success: true,
-      message: 'Masti Video App user synced with Masti Bash Cloud permanently by email/id',
+      message: 'Masti Video App user synced with Masti Bash Cloud permanently',
       data: syncedData
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to sync user data' });
   }
-});
+};
+
+router.post('/user/sync', handleUserSync);
+router.put('/user/sync', handleUserSync);
 
 // Get user profile & media back for Masti Video App (by userId or by email)
 router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifier', '/users/:identifier/profile', '/:identifier/profile', '/:identifier/synced'], (req: Request, res: Response) => {
   try {
     const { identifier } = req.params;
-    let targetUserId = identifier;
-
-    if (identifier.includes('@')) {
-      const foundUser = db.findUserByEmail(identifier.toLowerCase());
-      if (foundUser) {
-        targetUserId = foundUser.id;
-      }
-    }
+    const foundUser = db.findUserByIdentifier(identifier);
+    const targetUserId = foundUser?.id || identifier;
 
     const profile = db.getUserSyncedProfile(targetUserId);
 
-    if (!profile.user) {
+    if (!foundUser && profile.uploadedMedia.length === 0 && profile.followers.length === 0 && profile.following.length === 0) {
       // Check if user has uploaded media by email
       const userMedia = db.getAllMedia({ userEmail: identifier });
       if (userMedia.length > 0) {
@@ -137,14 +158,8 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
 router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profile'], (req: Request, res: Response) => {
   try {
     const { identifier } = req.params;
-    let targetUserId = identifier;
-
-    if (identifier.includes('@')) {
-      const foundUser = db.findUserByEmail(identifier.toLowerCase());
-      if (foundUser) {
-        targetUserId = foundUser.id;
-      }
-    }
+    const foundUser = db.findUserByIdentifier(identifier);
+    const targetUserId = foundUser?.id || identifier;
 
     const profile = db.getUserSyncedProfile(targetUserId);
     const user = profile.user;
@@ -442,21 +457,15 @@ router.get(['/bookmarks/:email', '/saves/:email'], (req: Request, res: Response)
   try {
     const { email } = req.params;
     const baseUrl = getBaseUrl(req);
-    let targetUserId = email;
-
-    if (email.includes('@')) {
-      const user = db.findUserByEmail(email.toLowerCase());
-      if (user) {
-        targetUserId = user.id;
-      }
-    }
+    const matchedUser = db.findUserByIdentifier(email);
+    const targetUserId = matchedUser?.id || email;
 
     const rawSaves = db.getUserSaves(targetUserId);
     const enrichedBookmarks = rawSaves.map(item => {
       const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
-      const creator = db.findUserById(item.userId) || db.findUserByEmail(item.userEmail || '');
+      const creator = db.findUserByIdentifier(item.userId) || db.findUserByEmail(item.userEmail || '');
       const creatorName = creator?.name || item.userName || 'Masti Creator';
-      const creatorAvatar = (creator as any)?.avatarUrl || item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(creatorName)}`;
+      const creatorAvatar = (creator as any)?.avatarUrl || item.userAvatar || '';
 
       return {
         ...item,

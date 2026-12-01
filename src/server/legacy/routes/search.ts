@@ -51,7 +51,7 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       return matchTitle || matchCaption || matchOriginalName || matchCreator || matchTags;
     }).slice(0, limit).map(item => {
       const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
-      const creator = db.findUserById(item.userId);
+      const creator = db.findUserByIdentifier(item.userId) || db.findUserByEmail(item.userEmail || '');
       return {
         ...item,
         videoUrl: item.fileUrl.startsWith('/') ? `${baseUrl}${item.fileUrl}` : item.fileUrl,
@@ -62,7 +62,7 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
           id: creator?.id || item.userId,
           name: creator?.name || item.userName,
           username: creator?.username,
-          avatarUrl: (creator as any)?.avatarUrl || item.userAvatar,
+          avatarUrl: (creator as any)?.avatarUrl || item.userAvatar || '',
           isVerified: Boolean(creator?.isVerified)
         }
       };
@@ -81,8 +81,9 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       name: u.name,
       username: u.username || (u.email ? u.email.split('@')[0] : `user_${u.id.slice(0, 6)}`),
       email: u.email,
-      avatarUrl: (u as any).avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.name || u.id)}`,
+      avatarUrl: (u as any).avatarUrl || '',
       bio: (u as any).bio || '',
+      socialLinks: (u as any).socialLinks || {},
       isVerified: Boolean(u.isVerified),
       followersCount: u.followersCount || 0,
       followingCount: u.followingCount || 0

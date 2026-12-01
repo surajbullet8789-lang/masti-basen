@@ -229,7 +229,7 @@ router.post('/phone', (req, res) => {
 // Seamless Email Authentication & Sync for Masti Video App
 router.post('/email-sync', (req, res) => {
   try {
-    const { email, name, avatarUrl, userId, bio } = req.body;
+    const { email, name, username, avatarUrl, userAvatar, userId, bio, socialLinks, followersCount, followingCount } = req.body;
 
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return res.status(400).json({
@@ -240,19 +240,22 @@ router.post('/email-sync', (req, res) => {
 
     const cleanEmail = email.trim().toLowerCase();
     const displayName = name || cleanEmail.split('@')[0];
-    const user = db.findOrCreateUserByEmail(cleanEmail, displayName, avatarUrl);
+    const effectiveAvatar = avatarUrl !== undefined ? avatarUrl : userAvatar;
+    const user = db.findOrCreateUserByEmail(cleanEmail, displayName, effectiveAvatar);
 
-    // If userId was provided and different, link alias
-    if (userId && userId !== user.id) {
-      db.syncUserFromApp({
-        userId: user.id,
-        userName: displayName,
-        userAvatar: avatarUrl,
-        email: cleanEmail,
-        bio
-      });
-    }
+    db.syncUserFromApp({
+      userId: user.id,
+      userName: displayName,
+      username,
+      userAvatar: effectiveAvatar,
+      email: cleanEmail,
+      bio,
+      socialLinks,
+      followersCount: followersCount !== undefined && Number.isFinite(Number(followersCount)) ? Number(followersCount) : undefined,
+      followingCount: followingCount !== undefined && Number.isFinite(Number(followingCount)) ? Number(followingCount) : undefined,
+    });
 
+    const synced = db.getUserSyncedProfile(user.id);
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
       JWT_SECRET,
@@ -265,11 +268,15 @@ router.post('/email-sync', (req, res) => {
       token,
       user: {
         id: user.id,
+        username: user.username,
         name: user.name,
         email: user.email,
         phoneNumber: user.phoneNumber,
-        avatarUrl: (user as any).avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user.name)}`,
-        bio: (user as any).bio,
+        avatarUrl: (user as any).avatarUrl || '',
+        bio: (user as any).bio || '',
+        socialLinks: (user as any).socialLinks || {},
+        followersCount: synced.user.followersCount,
+        followingCount: synced.user.followingCount,
         role: user.role,
         apiKey: user.apiKey,
         createdAt: user.createdAt
@@ -286,26 +293,53 @@ router.post('/email-sync', (req, res) => {
 
 // Alias: /api/auth/masti-user
 router.post('/masti-user', (req, res) => {
-  const { email, name, avatarUrl, userId, bio } = req.body;
+  const { email, name, username, avatarUrl, userAvatar, userId, bio, socialLinks, followersCount, followingCount } = req.body;
+  const effectiveAvatar = avatarUrl !== undefined ? avatarUrl : userAvatar;
   if (!email && userId) {
-    // If only userId sent, fallback
-    const synced = db.syncUserFromApp({ userId, userName: name || 'Masti User', userAvatar: avatarUrl, email, bio });
-    return res.json({ success: true, data: synced });
+    const synced = db.syncUserFromApp({
+      userId,
+      username,
+      userName: name || 'Masti User',
+      userAvatar: effectiveAvatar,
+      email,
+      bio,
+      socialLinks,
+      followersCount: followersCount !== undefined && Number.isFinite(Number(followersCount)) ? Number(followersCount) : undefined,
+      followingCount: followingCount !== undefined && Number.isFinite(Number(followingCount)) ? Number(followingCount) : undefined,
+    });
+    return res.json({ success: true, data: synced, user: synced.user });
   }
   if (!email) {
-    return res.status(400).json({ success: false, error: 'Email is required' });
+    return res.status(400).json({ success: false, error: 'Email or userId is required' });
   }
   const cleanEmail = String(email).trim().toLowerCase();
-  const user = db.findOrCreateUserByEmail(cleanEmail, name, avatarUrl);
+  const user = db.findOrCreateUserByEmail(cleanEmail, name, effectiveAvatar);
+  const synced = db.syncUserFromApp({
+    userId: user.id,
+    username,
+    userName: name || user.name,
+    userAvatar: effectiveAvatar,
+    email: cleanEmail,
+    bio,
+    socialLinks,
+    followersCount: followersCount !== undefined && Number.isFinite(Number(followersCount)) ? Number(followersCount) : undefined,
+    followingCount: followingCount !== undefined && Number.isFinite(Number(followingCount)) ? Number(followingCount) : undefined,
+  });
   const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '90d' });
   return res.json({
     success: true,
     token,
+    data: synced,
     user: {
       id: user.id,
+      username: user.username,
       name: user.name,
       email: user.email,
-      avatarUrl: (user as any).avatarUrl,
+      avatarUrl: (user as any).avatarUrl || '',
+      bio: (user as any).bio || '',
+      socialLinks: (user as any).socialLinks || {},
+      followersCount: synced.user.followersCount,
+      followingCount: synced.user.followingCount,
       apiKey: user.apiKey
     }
   });
@@ -376,12 +410,13 @@ router.post('/firebase-login', (req, res) => {
         name: user.name,
         email: user.email,
         phoneNumber: user.phoneNumber,
-        avatarUrl: (user as any).avatarUrl,
-        bio: (user as any).bio,
+        avatarUrl: (user as any).avatarUrl || '',
+        bio: (user as any).bio || '',
+        socialLinks: (user as any).socialLinks || {},
         role: user.role,
         apiKey: user.apiKey,
-        followersCount: user.followersCount || 0,
-        followingCount: user.followingCount || 0,
+        followersCount: user.followersCount || db.getFollowers(user.id).length,
+        followingCount: user.followingCount || db.getFollowing(user.id).length,
         totalLikes: user.totalLikes || 0,
         totalVideos: user.totalVideos || 0,
         isVerified: user.isVerified || false,
@@ -429,6 +464,9 @@ router.get('/me', authenticate, (req: AuthenticatedRequest, res: Response) => {
     return res.status(401).json({ success: false, error: 'Unauthorized' });
   }
 
+  const synced = db.getUserSyncedProfile(req.user.id);
+  const syncedUser = synced?.user;
+
   return res.json({
     success: true,
     user: {
@@ -439,12 +477,19 @@ router.get('/me', authenticate, (req: AuthenticatedRequest, res: Response) => {
       email: req.user.email,
       phoneNumber: req.user.phoneNumber,
       authProvider: req.user.authProvider,
-      avatarUrl: (req.user as any).avatarUrl,
-      bio: (req.user as any).bio,
+      avatarUrl: (req.user as any).avatarUrl || '',
+      bio: (req.user as any).bio || '',
+      socialLinks: (req.user as any).socialLinks || {},
       role: req.user.role,
       apiKey: req.user.apiKey,
-      followersCount: req.user.followersCount || 0,
-      followingCount: req.user.followingCount || 0,
+      followersCount: syncedUser?.followersCount ?? req.user.followersCount ?? 0,
+      followingCount: syncedUser?.followingCount ?? req.user.followingCount ?? 0,
+      postsCount: syncedUser?.postsCount ?? 0,
+      totalVideos: syncedUser?.totalUploads ?? 0,
+      totalLikes: syncedUser?.totalLikesReceived ?? 0,
+      totalComments: syncedUser?.totalCommentsReceived ?? 0,
+      totalShares: syncedUser?.totalSharesReceived ?? 0,
+      totalSaves: syncedUser?.totalSavesReceived ?? 0,
       isVerified: req.user.isVerified || false,
       privacySettings: req.user.privacySettings,
       notificationSettings: req.user.notificationSettings,
