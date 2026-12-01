@@ -51,7 +51,11 @@ export interface User {
   socialLinks?: UserSocialLinks;
   followersCount?: number;
   followingCount?: number;
+  postsCount?: number;
   totalLikes?: number;
+  totalComments?: number;
+  totalShares?: number;
+  totalSaves?: number;
   totalVideos?: number;
   isVerified?: boolean;
   monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
@@ -232,8 +236,22 @@ export interface PayoutTransaction {
   status: 'completed' | 'processing' | 'pending' | 'rejected';
   method: 'upi' | 'bank_transfer' | 'bank' | 'paytm';
   accountInfo: string;
+  accountHolderName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifsc?: string;
+  upiId?: string;
   transactionRef: string;
   createdAt: string;
+  updatedAt?: string;
+  processedAt?: string;
+  adminNotes?: string;
+  adminMessage?: string;
+  rejectionReason?: string;
+  deductedFromWallet?: boolean;
+  userName?: string;
+  userEmail?: string;
+  avatarUrl?: string;
 }
 
 export interface MonetizationData {
@@ -249,7 +267,8 @@ export interface MonetizationData {
   hasWalletOverride?: boolean;
   hasEarningsOverride?: boolean;
   estimatedMonthlyRevenue: number;
-  rpm: number; // Revenue per 1k views (₹15 - ₹45)
+  rpm: number; // Revenue per 1k views (₹)
+  ratePer10kViews?: number; // Revenue per 10,000 views (₹)
   cpm: number;
   totalViews: number;
   monetizedViews: number;
@@ -259,6 +278,7 @@ export interface MonetizationData {
     accountNumber?: string;
     ifsc?: string;
     accountHolderName?: string;
+    bankName?: string;
   };
   payouts: PayoutTransaction[];
 }
@@ -272,8 +292,12 @@ export interface CreatorProfileItem {
   avatarUrl: string;
   followersCount: number;
   followingCount: number;
+  postsCount?: number;
   mediaCount: number;
   likesCount: number;
+  commentsCount?: number;
+  sharesCount?: number;
+  savesCount?: number;
   isVerified?: boolean;
   badge?: string;
   bio?: string;
@@ -367,16 +391,27 @@ export interface PromotionRequest {
   createdAt: string;
 }
 
+export interface CustomAdMobUnit {
+  id: string;
+  name: string;
+  adType: 'banner' | 'interstitial' | 'rewarded' | 'native' | 'app_open';
+  unitId: string;
+  enabled: boolean;
+}
+
 export interface AdMobConfig {
   appId: string;
   bannerAdUnitId: string;
   interstitialAdUnitId: string;
   rewardedAdUnitId: string;
   nativeAdUnitId: string;
+  appOpenAdUnitId?: string;
+  customAdUnits?: CustomAdMobUnit[];
   isAdMobEnabled: boolean;
   isMonetizationEnabled: boolean;
   testMode: boolean;
   adFrequency: number; // Show ad every N videos
+  reelsAdFrequency?: number;
   updatedAt: string;
   // Dynamic App Features
   isVideoCallingEnabled?: boolean;
@@ -393,6 +428,7 @@ export interface AdMobConfig {
   isMaintenanceMode?: boolean;
   minWithdrawalAmount?: number;
   earningRatePer1000Views?: number;
+  earningRatePer10kViews?: number;
   announcementText?: string;
   isUploadAllowed?: boolean;
   appVersion?: string;

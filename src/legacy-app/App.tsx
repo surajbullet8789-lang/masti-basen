@@ -112,7 +112,7 @@ function MainLayout() {
 
         {/* Dynamic Page Views Wrapped in Gesture-Based PullToRefresh */}
         <PullToRefresh onRefresh={handlePullRefresh}>
-          <main className="flex-1 p-3 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto animate-in fade-in duration-150 min-w-0 overflow-x-hidden">
+          <main className="flex-1 p-3 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto min-w-0 overflow-x-hidden">
             {activeTab === 'overview' && (
               <DashboardOverview
                 media={media}
@@ -218,7 +218,7 @@ function MainLayout() {
 
             {activeTab === 'admin' && (
               isAdmin ? (
-                <AdminConsole />
+                <AdminConsole onNavigateToPayouts={() => setActiveTab('payouts')} />
               ) : (
                 <div className="max-w-xl mx-auto p-6 sm:p-8 bg-slate-900 border border-amber-500/30 rounded-3xl text-center space-y-6 shadow-2xl mt-4">
                   <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400 shadow-lg shadow-amber-500/10">
