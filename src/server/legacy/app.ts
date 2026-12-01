@@ -44,6 +44,9 @@ const getApiRootDiscovery = (req: express.Request) => {
       interstitialAdUnitId: admob.interstitialAdUnitId,
       rewardedAdUnitId: admob.rewardedAdUnitId,
       nativeAdUnitId: admob.nativeAdUnitId,
+      appOpenAdUnitId: admob.appOpenAdUnitId || '',
+      customAdUnits: admob.customAdUnits || [],
+      adFrequency: admob.adFrequency || 4,
       reelsAdFrequency: admob.adFrequency || 4,
       testMode: Boolean(admob.testMode)
     },
@@ -115,8 +118,24 @@ app.get(['/api/v1/admob', '/api/admob'], (_req, res) => {
   return res.status(200).json({
     success: true,
     data: admob,
-    ...admob
+    ...admob,
+    reelsAdFrequency: admob.adFrequency || 4
   });
+});
+
+app.post(['/api/v1/admob', '/api/admob'], (req, res) => {
+  try {
+    const updated = db.updateAdMobConfig(req.body || {});
+    return res.status(200).json({
+      success: true,
+      message: 'Google AdMob settings updated successfully! Changes will reflect live in Masti Video App.',
+      data: updated,
+      ...updated,
+      reelsAdFrequency: updated.adFrequency || 4
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to update AdMob config' });
+  }
 });
 
 // API Root Discovery & Health Endpoints

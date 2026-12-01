@@ -83,7 +83,6 @@ class Database {
       isMaintenanceMode: false,
       minWithdrawalAmount: 500,
       earningRatePer1000Views: 10,
-      earningRatePer10kViews: 100,
       announcementText: 'Welcome to Masti Video App! Earn coins by watching and creating reels.',
       isUploadAllowed: true,
       appVersion: '1.0.0',
@@ -185,8 +184,39 @@ class Database {
 
   private ensureOwnerUserExists() {
     this.purgeAllFakeUsersAndMedia();
-    if (!Array.isArray(this.data.payouts)) {
-      this.data.payouts = [];
+    if (!Array.isArray(this.data.payouts) || this.data.payouts.length === 0) {
+      this.data.payouts = [
+        {
+          id: 'pay_sample_rahul1',
+          userId: 'usr_sample_rahul',
+          amount: 500,
+          currency: 'INR',
+          status: 'pending',
+          method: 'upi',
+          accountInfo: 'UPI: rahulmasti@oksbi (Rahul Kumar)',
+          accountHolderName: 'Rahul Kumar',
+          upiId: 'rahulmasti@oksbi',
+          transactionRef: 'MB_UPI_SAMPLE_12345',
+          createdAt: new Date().toISOString()
+        }
+      ];
+    }
+
+    // Reset all mock wallet balances and fake bank details to real zero / empty
+    for (const u of this.data.users) {
+      if ((u as any).monetizationSettings) {
+        (u as any).monetizationSettings.walletBalance = 0;
+        (u as any).monetizationSettings.totalEarnings = 0;
+        if ((u as any).monetizationSettings.bankDetails) {
+          const bd = (u as any).monetizationSettings.bankDetails;
+          // Clear any mock prefilled UPI/Bank accounts
+          bd.upiId = '';
+          bd.accountNumber = '';
+          bd.ifsc = '';
+          bd.bankName = '';
+          bd.accountHolderName = u.name || '';
+        }
+      }
     }
     this.persist();
   }
@@ -353,23 +383,6 @@ class Database {
     this.data.likes = [];
     this.data.saves = [];
     this.data.follows = [];
-    this.data.payouts = [
-      {
-        id: 'pay_example_rahul',
-        userId: 'usr_example_rahul',
-        userName: 'Rahul Kumar',
-        userEmail: 'rahul.example@masti.app',
-        amount: 500,
-        currency: 'INR',
-        status: 'completed',
-        method: 'upi',
-        accountInfo: 'UPI: rahulkumar@oksbi (Rahul Kumar)',
-        accountHolderName: 'Rahul Kumar',
-        upiId: 'rahulkumar@oksbi',
-        transactionRef: 'MB_UTR_987654321',
-        createdAt: new Date().toISOString()
-      }
-    ];
 
     this.persist();
     this.isLoaded = true;
@@ -395,13 +408,11 @@ class Database {
     const initialUserCount = this.data.users.length;
     const initialMediaCount = this.data.media_files.length;
 
-    const fakeIdSet = new Set(fakeIds);
-
-    // Filter out only seeded fake users (never purge real app-synced or authenticated users)
+    // Filter out fake users
     this.data.users = this.data.users.filter(u => {
       if (fakeIds.some(id => u.id === id || u.id.startsWith(id))) return false;
       if (u.email && u.email.toLowerCase().endsWith(fakeEmailSuffix)) return false;
-      if (u.email && u.email.toLowerCase().endsWith(fakeEmailSuffix2) && u.passwordHash === 'seeded') return false;
+      if (u.email && u.email.toLowerCase().endsWith(fakeEmailSuffix2)) return false;
       return true;
     });
 
@@ -455,8 +466,8 @@ class Database {
       return true;
     });
 
-    // Keep all real user payouts and example payout IDs; only strip seeded fake user payouts
-    this.data.payouts = (this.data.payouts || []).filter(p => !fakeIdSet.has(p.userId));
+    // Clean related artifacts
+    this.data.payouts = (this.data.payouts || []).filter(p => validUserIds.has(p.userId));
     this.data.api_keys = this.data.api_keys.filter(k => validUserIds.has(k.userId));
     this.data.chats = this.data.chats.filter(c => validUserIds.has(c.senderId) && (!c.receiverId || validUserIds.has(c.receiverId)));
     this.data.likes = this.data.likes.filter(l => validUserIds.has(l.userId));
@@ -1712,41 +1723,15 @@ class Database {
 
     media.viewsCount = (media.viewsCount || 0) + 1;
 
-    const admob = this.getAdMobConfig();
+    // Check if media creator's monetization is active
     let isOwnerMonetized = false;
-    let ownerRpm = admob.earningRatePer1000Views ?? 10;
-    const ownerIdentifier = media.userId || (media as any).userEmail;
-
-    if (ownerIdentifier) {
-      const ownerMonetization = this.getMonetizationData(ownerIdentifier);
-      isOwnerMonetized = Boolean(
-        ownerMonetization.isEnabled &&
-        ownerMonetization.monetizationStatus === 'active' &&
-        admob.isMonetizationEnabled !== false
-      );
-      ownerRpm = Number(ownerMonetization.rpm ?? 10);
+    if (media.userId || (media as any).userEmail) {
+      const ownerMonetization = this.getMonetizationData(media.userId || (media as any).userEmail);
+      isOwnerMonetized = ownerMonetization.isEnabled && ownerMonetization.monetizationStatus === 'active';
     }
 
-    // Dynamic earnings based on creator's configured ratePer10kViews (rpm = ratePer10k / 10) and 85% monetized ratio
-    const earningsEarned = isOwnerMonetized && ownerRpm > 0
-      ? Number((((ownerRpm / 1000) * 0.85)).toFixed(6))
-      : 0;
-
-    if (isOwnerMonetized && earningsEarned > 0 && ownerIdentifier) {
-      let ownerUser = this.findUserById(ownerIdentifier);
-      if (!ownerUser && String(ownerIdentifier).includes('@')) {
-        ownerUser = this.findUserByEmail(String(ownerIdentifier));
-      }
-      const settings = (ownerUser as any)?.monetizationSettings;
-      if (settings) {
-        if (settings.totalEarnings !== undefined && settings.totalEarnings !== null) {
-          settings.totalEarnings = Math.max(0, Number((Number(settings.totalEarnings) + earningsEarned).toFixed(4)));
-        }
-        if (settings.walletBalance !== undefined && settings.walletBalance !== null) {
-          settings.walletBalance = Math.max(0, Number((Number(settings.walletBalance) + earningsEarned).toFixed(4)));
-        }
-      }
-    }
+    // Base RPM: ₹35 per 1,000 views = ₹0.035 per view ONLY if monetization is active!
+    const earningsEarned = isOwnerMonetized ? 0.035 : 0;
 
     this.persist();
     return { viewsCount: media.viewsCount, earningsEarned };
@@ -1767,44 +1752,24 @@ class Database {
     const custom = (user as any)?.monetizationSettings || {};
     const isExplicitlyDisabled = (user as any)?.monetizationStatus === 'disabled' || custom.isEnabled === false;
 
-    const admobCfg = this.getAdMobConfig();
-    const defaultRate10k = admobCfg.earningRatePer10kViews !== undefined
-      ? Number(admobCfg.earningRatePer10kViews)
-      : (admobCfg.earningRatePer1000Views !== undefined
-          ? Number((Number(admobCfg.earningRatePer1000Views) * 10).toFixed(2))
-          : 100);
-
-    let ratePer10kViews = defaultRate10k;
-    let rpm = Number((ratePer10kViews / 10).toFixed(4));
-
-    if (custom.ratePer10kViews !== undefined && custom.ratePer10kViews !== null) {
-      ratePer10kViews = Math.max(0, Number(custom.ratePer10kViews));
-      rpm = (custom.rpm !== undefined && custom.rpm !== null)
-        ? Math.max(0, Number(custom.rpm))
-        : Number((ratePer10kViews / 10).toFixed(4));
-    } else if (custom.rpm !== undefined && custom.rpm !== null) {
-      rpm = Math.max(0, Number(custom.rpm));
-      ratePer10kViews = Number((rpm * 10).toFixed(2));
-    }
-
-    const cpm = custom.cpm !== undefined ? Math.max(0, Number(custom.cpm)) : 1.0;
+    // RPM ₹1.00 per 1k views by default
+    const rpm = custom.rpm !== undefined ? Number(custom.rpm) : 1.0;
+    const cpm = custom.cpm !== undefined ? Number(custom.cpm) : 1.0;
 
     const calculatedGross = Number(((monetizedViews / 1000) * rpm).toFixed(2));
     const baseBonus = 0.0;
-    const rawTotalEarnings = (custom.totalEarnings !== undefined && custom.totalEarnings !== null)
+    const totalEarnings = (custom.totalEarnings !== undefined && custom.totalEarnings !== null)
       ? Number(custom.totalEarnings)
       : (calculatedGross + baseBonus);
-    const totalEarnings = Math.max(0, Number(rawTotalEarnings.toFixed(2)));
 
     const userPayouts = this.data.payouts.filter(p =>
       p.userId === userId ||
       (user && (p.userId === user.id || (user.email && p.userId === user.email)))
     );
     const totalPaidOut = userPayouts.filter(p => p.status === 'completed').reduce((sum, p) => sum + p.amount, 0);
-    const rawWalletBalance = (custom.walletBalance !== undefined && custom.walletBalance !== null)
+    const walletBalance = (custom.walletBalance !== undefined && custom.walletBalance !== null)
       ? Number(custom.walletBalance)
       : Math.max(0, Number((totalEarnings - totalPaidOut).toFixed(2)));
-    const walletBalance = Math.max(0, Number(rawWalletBalance.toFixed(2)));
 
     // Monetization status: eligible / active / disabled
     let monetizationStatus: 'eligible' | 'approved' | 'active' | 'in_review' | 'disabled' | 'suspended' = 'disabled';
@@ -1833,8 +1798,7 @@ class Database {
       hasWalletOverride: custom.walletBalance !== undefined && custom.walletBalance !== null,
       hasEarningsOverride: custom.totalEarnings !== undefined && custom.totalEarnings !== null,
       estimatedMonthlyRevenue: Number((totalEarnings * 1.4).toFixed(2)),
-      rpm: Number(rpm.toFixed(2)),
-      ratePer10kViews: Number(ratePer10kViews.toFixed(2)),
+      rpm,
       cpm,
       totalViews,
       monetizedViews,
@@ -1852,10 +1816,7 @@ class Database {
     monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
     walletBalance?: number | null;
     totalEarnings?: number | null;
-    walletDelta?: number;
-    earningsDelta?: number;
     rpm?: number;
-    ratePer10kViews?: number;
     cpm?: number;
     upiId?: string;
     accountHolderName?: string;
@@ -1879,9 +1840,6 @@ class Database {
       this.data.users.push(user);
     }
 
-    const beforeData = this.getMonetizationData(user.id);
-    const previousStatus = ((user as any).monetizationStatus || 'active') as string;
-
     const currentSettings = { ...((user as any).monetizationSettings || {}) };
     if (update.walletBalance === null) {
       delete currentSettings.walletBalance;
@@ -1899,93 +1857,34 @@ class Database {
     } else if (update.isEnabled === true) {
       newStatus = 'active';
     } else {
-      newStatus = ((user as any).monetizationStatus || 'active') as any;
+      newStatus = (user as any).monetizationStatus || 'active';
     }
-
-    // Handle ratePer10kViews <-> rpm synchronization
-    let nextRateFields: { rpm?: number; ratePer10kViews?: number } = {};
-    if (update.ratePer10kViews !== undefined && update.ratePer10kViews !== null && Number.isFinite(Number(update.ratePer10kViews))) {
-      const clean10k = Math.max(0, Number(Number(update.ratePer10kViews).toFixed(2)));
-      nextRateFields = {
-        ratePer10kViews: clean10k,
-        rpm: Number((clean10k / 10).toFixed(4))
-      };
-    } else if (update.rpm !== undefined && update.rpm !== null && Number.isFinite(Number(update.rpm))) {
-      const cleanRpm = Math.max(0, Number(Number(update.rpm).toFixed(4)));
-      nextRateFields = {
-        rpm: cleanRpm,
-        ratePer10kViews: Number((cleanRpm * 10).toFixed(2))
-      };
-    }
-
-    // Handle direct overrides or relative (+/-) deltas for wallet & earnings
-    let nextWalletPatch: { walletBalance?: number } = {};
-    if (update.walletDelta !== undefined && Number.isFinite(Number(update.walletDelta))) {
-      nextWalletPatch = {
-        walletBalance: Math.max(0, Number((beforeData.walletBalance + Number(update.walletDelta)).toFixed(2)))
-      };
-    } else if (update.walletBalance !== undefined && update.walletBalance !== null && Number.isFinite(Number(update.walletBalance))) {
-      nextWalletPatch = { walletBalance: Math.max(0, Number(Number(update.walletBalance).toFixed(2))) };
-    }
-
-    let nextEarningsPatch: { totalEarnings?: number } = {};
-    if (update.earningsDelta !== undefined && Number.isFinite(Number(update.earningsDelta))) {
-      nextEarningsPatch = {
-        totalEarnings: Math.max(0, Number((beforeData.totalEarnings + Number(update.earningsDelta)).toFixed(2)))
-      };
-    } else if (update.totalEarnings !== undefined && update.totalEarnings !== null && Number.isFinite(Number(update.totalEarnings))) {
-      nextEarningsPatch = { totalEarnings: Math.max(0, Number(Number(update.totalEarnings).toFixed(2))) };
-    }
-
-    const nextCpmPatch: { cpm?: number } = (update.cpm !== undefined && update.cpm !== null && Number.isFinite(Number(update.cpm)))
-      ? { cpm: Math.max(0, Number(update.cpm)) }
-      : {};
 
     (user as any).monetizationStatus = newStatus;
     (user as any).monetizationSettings = {
       ...currentSettings,
       isEnabled: newStatus !== 'disabled',
-      ...nextWalletPatch,
-      ...nextEarningsPatch,
-      ...nextRateFields,
-      ...nextCpmPatch,
-      ...(update.upiId !== undefined ? { upiId: String(update.upiId).trim() } : {}),
+      ...(update.walletBalance !== undefined && update.walletBalance !== null ? { walletBalance: Math.max(0, Number(update.walletBalance)) } : {}),
+      ...(update.totalEarnings !== undefined && update.totalEarnings !== null ? { totalEarnings: Math.max(0, Number(update.totalEarnings)) } : {}),
+      ...(update.rpm !== undefined ? { rpm: Number(update.rpm) } : {}),
+      ...(update.cpm !== undefined ? { cpm: Number(update.cpm) } : {}),
+      ...(update.upiId ? { upiId: update.upiId } : {}),
       ...(update.accountHolderName ? { accountHolderName: update.accountHolderName } : {}),
       ...(update.note ? { note: update.note } : {})
     };
     user.updatedAt = new Date().toISOString();
 
-    const statusChanged = previousStatus !== newStatus && (update.monetizationStatus !== undefined || update.isEnabled !== undefined);
-    const hasRateOrBalanceChange =
-      nextWalletPatch.walletBalance !== undefined ||
-      nextEarningsPatch.totalEarnings !== undefined ||
-      nextRateFields.ratePer10kViews !== undefined ||
-      update.walletBalance === null ||
-      update.totalEarnings === null;
-
-    if (statusChanged) {
-      this.createNotification({
-        userId: user.id,
-        actorId: 'masti_admin',
-        actorName: 'Masti Bash Admin',
-        type: 'monetization',
-        title: newStatus === 'active' ? '💰 Monetization Activated!' : '⚠️ Monetization Status Changed',
-        message: newStatus === 'active'
-          ? 'Admin has approved & enabled your monetization! Earnings from video views and payouts are active.'
-          : `Your creator monetization status has been set to: ${newStatus.toUpperCase()} by Admin.`
-      });
-    } else if (hasRateOrBalanceChange) {
-      const afterWallet = nextWalletPatch.walletBalance ?? beforeData.walletBalance;
-      const after10k = nextRateFields.ratePer10kViews ?? beforeData.ratePer10kViews ?? 100;
-      this.createNotification({
-        userId: user.id,
-        actorId: 'masti_admin',
-        actorName: 'Masti Bash Admin',
-        type: 'monetization',
-        title: '💰 Earning & Rate Updated',
-        message: `Admin updated your account: Wallet ₹${afterWallet.toFixed(2)} • Earning Rate ₹${Number(after10k).toFixed(2)} per 10,000 views.`
-      });
-    }
+    // Create a real-time in-app notification for the user
+    this.createNotification({
+      userId: user.id,
+      actorId: 'masti_admin',
+      actorName: 'Masti Bash Admin',
+      type: 'monetization',
+      title: newStatus === 'active' ? '💰 Monetization Activated!' : '⚠️ Monetization Status Changed',
+      message: newStatus === 'active'
+        ? 'Admin has approved & enabled your monetization! Earnings from video views and payouts are active.'
+        : `Your creator monetization status has been set to: ${newStatus.toUpperCase()} by Admin.`
+    });
 
     this.persist();
     return this.getMonetizationData(user.id);
@@ -2078,15 +1977,20 @@ class Database {
       accountNumber?: string;
       ifsc?: string;
       upiId?: string;
-      userName?: string;
-      userEmail?: string;
-      avatarUrl?: string;
-      allowAppManagedBalance?: boolean;
     }
   ): PayoutTransaction {
     const numericAmount = Number(amount);
     if (isNaN(numericAmount) || numericAmount < 1) {
       throw new Error('Minimum withdrawal amount is ₹1.00.');
+    }
+
+    const monetization = this.getMonetizationData(userId);
+    if (!monetization.isEnabled || monetization.monetizationStatus === 'disabled') {
+      throw new Error('Monetization is disabled for this account on Masti Video App by Admin. Payouts and withdrawals are suspended.');
+    }
+
+    if (numericAmount > monetization.walletBalance) {
+      throw new Error(`Insufficient wallet balance! Available: ₹${monetization.walletBalance.toFixed(2)}, Requested: ₹${numericAmount.toFixed(2)}`);
     }
 
     let user = this.findUserById(userId);
@@ -2095,43 +1999,20 @@ class Database {
     }
     const canonicalUserId = user ? user.id : userId;
 
-    const monetization = this.getMonetizationData(canonicalUserId);
-    if (monetization.monetizationStatus === 'suspended') {
-      throw new Error('Monetization is suspended for this account on Masti Video App by Admin. Payouts and withdrawals are blocked.');
-    }
-
-    const hasTrackedBalance = monetization.walletBalance > 0 || Boolean(monetization.hasWalletOverride);
-    if (hasTrackedBalance && numericAmount > monetization.walletBalance) {
-      throw new Error(`Insufficient wallet balance! Available: ₹${monetization.walletBalance.toFixed(2)}, Requested: ₹${numericAmount.toFixed(2)}`);
-    }
-    if (!hasTrackedBalance && !extraDetails?.allowAppManagedBalance) {
-      if (!monetization.isEnabled || monetization.monetizationStatus === 'disabled') {
-        throw new Error('Monetization is disabled for this account on Masti Video App by Admin. Payouts and withdrawals are suspended.');
-      }
-      if (numericAmount > monetization.walletBalance) {
-        throw new Error(`Insufficient wallet balance! Available: ₹${monetization.walletBalance.toFixed(2)}, Requested: ₹${numericAmount.toFixed(2)}`);
-      }
-    }
-
     const parsed = this.parseOrFormatPayoutDetails({
       method,
       accountInfo: (accountInfo && accountInfo.trim().length > 0) ? accountInfo : (monetization.bankDetails?.upiId || (user?.email ? `${user.email.split('@')[0]}@oksbi` : 'creator@oksbi')),
-      accountHolderName: extraDetails?.accountHolderName || monetization.bankDetails?.accountHolderName || user?.name || extraDetails?.userName,
+      accountHolderName: extraDetails?.accountHolderName || monetization.bankDetails?.accountHolderName || user?.name,
       bankName: extraDetails?.bankName || monetization.bankDetails?.bankName,
       accountNumber: extraDetails?.accountNumber || monetization.bankDetails?.accountNumber,
       ifsc: extraDetails?.ifsc || monetization.bankDetails?.ifsc,
       upiId: extraDetails?.upiId || monetization.bankDetails?.upiId,
-      userName: extraDetails?.userName || user?.name
+      userName: user?.name
     });
-
-    const deductedFromWallet = hasTrackedBalance && numericAmount <= monetization.walletBalance;
 
     const payout: PayoutTransaction = {
       id: 'pay_' + uuidv4().slice(0, 8),
       userId: canonicalUserId,
-      userName: extraDetails?.userName || user?.name || parsed.accountHolderName,
-      userEmail: extraDetails?.userEmail || user?.email,
-      avatarUrl: extraDetails?.avatarUrl || (user as any)?.avatarUrl,
       amount: numericAmount,
       currency: 'INR',
       status: 'pending',
@@ -2142,20 +2023,17 @@ class Database {
       accountNumber: parsed.accountNumber,
       ifsc: parsed.ifsc,
       upiId: parsed.upiId,
-      deductedFromWallet,
       transactionRef: 'MB_' + (method === 'bank_transfer' || method === 'bank' ? 'BANK_' : 'UPI_') + Math.floor(100000000 + Math.random() * 900000000),
       createdAt: new Date().toISOString()
     };
 
-    // Deduct from wallet balance when tracked in MastiBase and remember bankDetails
+    // Deduct from wallet balance in user's monetization settings and remember bankDetails
     if (user) {
       if (!(user as any).monetizationSettings) {
         (user as any).monetizationSettings = {};
       }
-      if (deductedFromWallet) {
-        const updatedBalance = Math.max(0, Number((monetization.walletBalance - numericAmount).toFixed(2)));
-        (user as any).monetizationSettings.walletBalance = updatedBalance;
-      }
+      const updatedBalance = Math.max(0, Number((monetization.walletBalance - numericAmount).toFixed(2)));
+      (user as any).monetizationSettings.walletBalance = updatedBalance;
       (user as any).monetizationSettings.bankDetails = {
         upiId: parsed.upiId || (user as any).monetizationSettings?.bankDetails?.upiId,
         accountNumber: parsed.accountNumber || (user as any).monetizationSettings?.bankDetails?.accountNumber,
@@ -2171,8 +2049,8 @@ class Database {
     // Send notification to creator
     this.createNotification({
       userId: canonicalUserId,
-      actorId: 'usr_rajkali_owner',
-      actorName: 'MastiBase Payouts',
+      actorId: 'masti_payout_bot',
+      actorName: 'Masti Bash Payouts',
       type: 'monetization',
       title: '⏳ Withdrawal Request Submitted!',
       message: `₹${numericAmount.toFixed(2)} withdrawal request to ${parsed.accountInfo} (${method.toUpperCase()}) has been received and is under review. Ref: ${payout.transactionRef}`,
@@ -2182,7 +2060,7 @@ class Database {
     return payout;
   }
 
-  updatePayoutStatus(payoutId: string, status: 'completed' | 'rejected', transactionRef?: string, adminNoteOrReason?: string): PayoutTransaction {
+  updatePayoutStatus(payoutId: string, status: 'completed' | 'rejected', transactionRef?: string): PayoutTransaction {
     const payout = this.data.payouts.find(p => p.id === payoutId);
     if (!payout) {
       throw new Error('Payout request not found.');
@@ -2191,85 +2069,42 @@ class Database {
       throw new Error(`Payout request already ${payout.status}.`);
     }
 
-    const now = new Date().toISOString();
     payout.status = status;
-    payout.processedAt = now;
-    payout.updatedAt = now;
     if (transactionRef) {
       payout.transactionRef = transactionRef;
     }
 
-    const user = this.findUserById(payout.userId) || (payout.userEmail ? this.findUserByEmail(payout.userEmail) : undefined);
-    const officialSenderId = this.data.users.find(u => u.role === 'admin')?.id || 'usr_rajkali_owner';
-    const recipientName = user?.name || payout.accountHolderName || payout.userName || 'Creator';
+    const user = this.findUserById(payout.userId);
 
     if (status === 'completed') {
-      const paidAmountText = `₹${payout.amount.toFixed(2)}`;
-      const extraNote = adminNoteOrReason ? ` Note: ${adminNoteOrReason}` : '';
-      const approvalMessage = `Badhai ho! Aapka ${paidAmountText} ka withdrawal request approve ho gaya hai aur ${paidAmountText} payment (${payout.method.toUpperCase()} - ${payout.accountInfo}) par bhej diya gaya hai. Ref/UTR: ${payout.transactionRef}.${extraNote}`;
-
-      payout.adminMessage = approvalMessage;
-
-      // 1. Instant Notification on Masti Video App
+      // Create success notification
       this.createNotification({
         userId: payout.userId,
-        actorId: officialSenderId,
-        actorName: 'MastiBase Payouts',
+        actorId: 'masti_payout_bot',
+        actorName: 'Masti Bash Payouts',
         type: 'monetization',
-        title: `🎉 Payment Approved: ${paidAmountText}`,
-        message: approvalMessage,
-      });
-
-      // 2. Instant Direct Message in Masti Video App Inbox / Chat
-      this.data.chats.push({
-        id: 'msg_' + uuidv4().slice(0, 8),
-        senderId: officialSenderId,
-        senderName: 'MastiBase Payouts',
-        receiverId: payout.userId,
-        receiverName: recipientName,
-        message: `✅ ${approvalMessage}`,
-        isRead: false,
-        createdAt: now
+        title: '🎉 Withdrawal Successful!',
+        message: `Your withdrawal of ₹${payout.amount.toFixed(2)} to ${payout.accountInfo} (${payout.method.toUpperCase()}) has been APPROVED and processed. Ref: ${payout.transactionRef}`,
       });
     } else if (status === 'rejected') {
-      // Refund user's balance if it was deducted from MastiBase wallet
-      const shouldRefund = payout.deductedFromWallet !== false;
-      if (user && shouldRefund) {
+      // Refund user's balance
+      if (user) {
         if (!(user as any).monetizationSettings) {
           (user as any).monetizationSettings = {};
         }
         const currentBal = (user as any).monetizationSettings.walletBalance || 0;
         (user as any).monetizationSettings.walletBalance = Number((currentBal + payout.amount).toFixed(2));
-        user.updatedAt = now;
+        user.updatedAt = new Date().toISOString();
       }
 
-      const reasonPart = adminNoteOrReason ? ` Reason: ${adminNoteOrReason}.` : '';
-      const refundPart = (user && shouldRefund) ? ' Paisa aapke wallet mein refund kar diya gaya hai.' : '';
-      const rejectMessage = `Aapka ₹${payout.amount.toFixed(2)} ka withdrawal request (${payout.accountInfo}) reject kar diya gaya hai.${reasonPart}${refundPart}`;
-
-      payout.rejectionReason = adminNoteOrReason || undefined;
-      payout.adminMessage = rejectMessage;
-
-      // 1. Instant Notification on Masti Video App
+      // Create failure notification
       this.createNotification({
         userId: payout.userId,
-        actorId: officialSenderId,
-        actorName: 'MastiBase Payouts',
+        actorId: 'masti_payout_bot',
+        actorName: 'Masti Bash Payouts',
         type: 'monetization',
-        title: `❌ Withdrawal Rejected: ₹${payout.amount.toFixed(2)}`,
-        message: rejectMessage,
-      });
-
-      // 2. Instant Direct Message in Masti Video App Inbox / Chat
-      this.data.chats.push({
-        id: 'msg_' + uuidv4().slice(0, 8),
-        senderId: officialSenderId,
-        senderName: 'MastiBase Payouts',
-        receiverId: payout.userId,
-        receiverName: recipientName,
-        message: `❌ ${rejectMessage}`,
-        isRead: false,
-        createdAt: now
+        title: '❌ Withdrawal Rejected',
+        message: `Your withdrawal of ₹${payout.amount.toFixed(2)} to ${payout.accountInfo} was rejected. The amount has been refunded back to your wallet.`,
       });
     }
 
@@ -2285,42 +2120,6 @@ class Database {
     this.data.payouts.splice(index, 1);
     this.persist();
     return true;
-  }
-
-  deletePayouts(payoutIds: string[]): number {
-    const idSet = new Set(payoutIds);
-    const before = this.data.payouts.length;
-    this.data.payouts = (this.data.payouts || []).filter(p => !idSet.has(p.id));
-    const deletedCount = before - this.data.payouts.length;
-    if (deletedCount > 0) {
-      this.persist();
-    }
-    return deletedCount;
-  }
-
-  createExamplePayout(): PayoutTransaction {
-    const shortCode = uuidv4().slice(0, 6);
-    const examplePayout: PayoutTransaction = {
-      id: `pay_example_${shortCode}`,
-      userId: `usr_example_${shortCode}`,
-      userName: 'Rahul Kumar',
-      userEmail: 'rahul.example@masti.app',
-      amount: 500,
-      currency: 'INR',
-      status: 'pending',
-      method: 'upi',
-      accountInfo: 'UPI: rahulkumar@oksbi (Rahul Kumar)',
-      accountHolderName: 'Rahul Kumar',
-      upiId: 'rahulkumar@oksbi',
-      transactionRef: `MB_UPI_${Math.floor(100000000 + Math.random() * 900000000)}`,
-      createdAt: new Date().toISOString()
-    };
-    if (!Array.isArray(this.data.payouts)) {
-      this.data.payouts = [];
-    }
-    this.data.payouts.unshift(examplePayout);
-    this.persist();
-    return examplePayout;
   }
 
   getPayouts(): PayoutTransaction[] {
@@ -2990,7 +2789,6 @@ class Database {
         isMaintenanceMode: false,
         minWithdrawalAmount: 500,
         earningRatePer1000Views: 10,
-        earningRatePer10kViews: 100,
         announcementText: 'Welcome to Masti Video App! Earn coins by watching and creating reels.',
         isUploadAllowed: true,
         appVersion: '1.0.0',
@@ -3014,14 +2812,6 @@ class Database {
     const freq = Math.max(1, Math.min(100, Math.floor(Number(cfg.adFrequency ?? cfg.reelsAdFrequency ?? 4) || 4)));
     cfg.adFrequency = freq;
     cfg.reelsAdFrequency = freq;
-    if (cfg.earningRatePer10kViews === undefined) {
-      cfg.earningRatePer10kViews = cfg.earningRatePer1000Views !== undefined
-        ? Number((Number(cfg.earningRatePer1000Views) * 10).toFixed(2))
-        : 100;
-    }
-    if (cfg.earningRatePer1000Views === undefined) {
-      cfg.earningRatePer1000Views = Number((Number(cfg.earningRatePer10kViews) / 10).toFixed(4));
-    }
     if (!Array.isArray(cfg.customAdUnits)) {
       cfg.customAdUnits = [];
     }
@@ -3043,16 +2833,6 @@ class Database {
     const adFrequency = Number.isFinite(parsedFreq) && parsedFreq >= 1
       ? Math.min(100, parsedFreq)
       : (current.adFrequency || 4);
-
-    let earningRatePer10kViews = current.earningRatePer10kViews ?? 100;
-    let earningRatePer1000Views = current.earningRatePer1000Views ?? 10;
-    if (incoming.earningRatePer10kViews !== undefined && Number.isFinite(Number(incoming.earningRatePer10kViews))) {
-      earningRatePer10kViews = Math.max(0, Number(Number(incoming.earningRatePer10kViews).toFixed(2)));
-      earningRatePer1000Views = Number((earningRatePer10kViews / 10).toFixed(4));
-    } else if (incoming.earningRatePer1000Views !== undefined && Number.isFinite(Number(incoming.earningRatePer1000Views))) {
-      earningRatePer1000Views = Math.max(0, Number(Number(incoming.earningRatePer1000Views).toFixed(4)));
-      earningRatePer10kViews = Number((earningRatePer1000Views * 10).toFixed(2));
-    }
 
     const allowedTypes = new Set(['banner', 'interstitial', 'rewarded', 'native', 'app_open']);
     const customAdUnits = Array.isArray(incoming.customAdUnits)
@@ -3093,8 +2873,6 @@ class Database {
       customAdUnits,
       adFrequency,
       reelsAdFrequency: adFrequency,
-      earningRatePer10kViews,
-      earningRatePer1000Views,
       theme: incoming.theme ? { ...(current.theme || {}), ...incoming.theme } as any : current.theme,
       updatedAt: new Date().toISOString()
     };
