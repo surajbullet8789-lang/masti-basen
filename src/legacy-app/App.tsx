@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.js';
 import { ToastProvider, useToast } from './components/Toast.js';
 import { Navbar } from './components/Navbar.js';
@@ -19,8 +19,10 @@ import { AudioPlayerModal } from './components/AudioPlayerModal.js';
 import { AuthModal } from './components/AuthModal.js';
 import { ServerConfigModal } from './components/ServerConfigModal.js';
 import { PullToRefresh } from './components/PullToRefresh.js';
+import { AutoQualityBanner } from './components/AutoQualityBanner.js';
 import { MediaFile } from './types.js';
 import { api } from './services/api.js';
+import { countVideoQualityStats, getNextPendingQualityVideo } from './utils/autoQualityQueue.js';
 import { Shield } from 'lucide-react';
 
 function MainLayout() {
@@ -41,12 +43,28 @@ function MainLayout() {
   const [selectedImage, setSelectedImage] = useState<MediaFile | null>(null);
   const [selectedAudio, setSelectedAudio] = useState<MediaFile | null>(null);
 
+  // Automatic 260p-1080p quality builder state (browser-only)
+  const [autoQualityEnabled, setAutoQualityEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem('masti_auto_quality_enabled') !== 'false';
+  });
+  const [activeQualityJob, setActiveQualityJob] = useState<{
+    mediaId: string;
+    title: string;
+    quality: string;
+    percent: number;
+  } | null>(null);
+  const isProcessingQualityRef = useRef(false);
+  const skippedAutoQualityIdsRef = useRef<Set<string>>(new Set());
+
   const { isAuthenticated, user, isAdmin, loginWithGoogle } = useAuth();
   const { showToast } = useToast();
 
-  const fetchMedia = async (showSuccessToast = false) => {
-    setLoadingMedia(true);
-    setIsRefreshing(true);
+  const fetchMedia = useCallback(async (showSuccessToast = false, silent = false) => {
+    if (!silent) {
+      setLoadingMedia(true);
+      setIsRefreshing(true);
+    }
     try {
       const res = await api.getMedia({ limit: 100, sort: 'newest' });
       if (res.success && res.data) {
@@ -56,14 +74,16 @@ function MainLayout() {
         }
       }
     } catch (err) {
-      console.error('Error loading media:', err);
+      if (!silent) console.error('Error loading media:', err);
       if (showSuccessToast) {
         showToast('Failed to refresh media', 'error');
       }
     }
-    setLoadingMedia(false);
-    setIsRefreshing(false);
-  };
+    if (!silent) {
+      setLoadingMedia(false);
+      setIsRefreshing(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     fetchMedia();
@@ -72,7 +92,88 @@ function MainLayout() {
     };
     window.addEventListener('masti_server_url_changed', handleUrlChange);
     return () => window.removeEventListener('masti_server_url_changed', handleUrlChange);
-  }, [isAuthenticated]);
+  }, [isAuthenticated, fetchMedia]);
+
+  // Background poll every 15s so new Masti Video uploads appear automatically
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isAuthenticated) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchMedia(false, true);
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [isAuthenticated, fetchMedia]);
+
+  const qualityStats = useMemo(() => countVideoQualityStats(media, user), [media, user]);
+
+  const processSingleVideoQuality = useCallback(async (target: MediaFile, notifyOnError = false) => {
+    if (isProcessingQualityRef.current) return false;
+    isProcessingQualityRef.current = true;
+    const label = target.title || target.originalName || target.id;
+    setActiveQualityJob({ mediaId: target.id, title: label, quality: '260p', percent: 0 });
+    try {
+      const updated = await api.generateQualities(target, undefined, ({ quality, percent }) => {
+        setActiveQualityJob({ mediaId: target.id, title: label, quality, percent });
+      });
+      if (updated) {
+        setMedia(prev => prev.map(m => (m.id === updated.id ? updated : m)));
+        setSelectedVideo(prev => (prev?.id === updated.id ? updated : prev));
+      }
+      skippedAutoQualityIdsRef.current.delete(target.id);
+      return true;
+    } catch (err: any) {
+      skippedAutoQualityIdsRef.current.add(target.id);
+      const refreshed = await api.getMediaById(target.id).catch(() => null);
+      if (refreshed?.success && refreshed.data) {
+        setMedia(prev => prev.map(m => (m.id === refreshed.data.id ? refreshed.data : m)));
+        setSelectedVideo(prev => (prev?.id === refreshed.data.id ? refreshed.data : prev));
+      }
+      if (notifyOnError) {
+        showToast('error', 'Quality generation incomplete', err?.message || 'Could not build qualities');
+      }
+      return false;
+    } finally {
+      isProcessingQualityRef.current = false;
+      setActiveQualityJob(null);
+    }
+  }, [showToast]);
+
+  // Browser-only automatic processor for pending Masti Video uploads
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!autoQualityEnabled || !isAuthenticated || !user || isProcessingQualityRef.current) return;
+    const next = getNextPendingQualityVideo(media, user, skippedAutoQualityIdsRef.current);
+    if (!next) return;
+    void processSingleVideoQuality(next, false);
+  }, [autoQualityEnabled, isAuthenticated, user, media, activeQualityJob, processSingleVideoQuality]);
+
+  const handleToggleAutoQuality = () => {
+    setAutoQualityEnabled(prev => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('masti_auto_quality_enabled', String(next));
+      }
+      return next;
+    });
+  };
+
+  const handleBuildPendingNow = () => {
+    skippedAutoQualityIdsRef.current.clear();
+    const next = getNextPendingQualityVideo(media, user);
+    if (next) {
+      void processSingleVideoQuality(next, true);
+    }
+  };
+
+  const handleRetryFailedQualities = async () => {
+    skippedAutoQualityIdsRef.current.clear();
+    const failedTargets = media.filter(m => m.mediaType === 'video' && m.qualityStatus === 'failed');
+    if (failedTargets.length === 0) return;
+    for (const item of failedTargets) {
+      await processSingleVideoQuality(item, true);
+    }
+  };
 
   const handleOpenAuth = (mode: 'login' | 'register' = 'login') => {
     setAuthModalMode(mode);
@@ -113,6 +214,17 @@ function MainLayout() {
         {/* Dynamic Page Views Wrapped in Gesture-Based PullToRefresh */}
         <PullToRefresh onRefresh={handlePullRefresh}>
           <main className="flex-1 p-3 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto min-w-0 overflow-x-hidden">
+            {isAuthenticated && (
+              <AutoQualityBanner
+                stats={qualityStats}
+                autoEnabled={autoQualityEnabled}
+                onToggleAuto={handleToggleAutoQuality}
+                activeJob={activeQualityJob}
+                onBuildPendingNow={handleBuildPendingNow}
+                onRetryFailed={handleRetryFailedQualities}
+              />
+            )}
+
             {activeTab === 'overview' && (
               <DashboardOverview
                 media={media}
@@ -137,6 +249,8 @@ function MainLayout() {
                 onSelectImage={(item) => setSelectedImage(item)}
                 onSelectAudio={(item) => setSelectedAudio(item)}
                 onNavigateToUpload={() => setActiveTab('upload')}
+                activeQualityJob={activeQualityJob}
+                onBuildVideoQualities={(item) => void processSingleVideoQuality(item, true)}
               />
             )}
 

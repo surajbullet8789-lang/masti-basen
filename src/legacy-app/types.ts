@@ -120,7 +120,7 @@ export interface MediaFile {
   qualityFiles?: Record<string, string>;
   qualitySizes?: Record<string, number>;
   availableQualities?: string[];
-  qualityStatus?: 'ready' | 'failed';
+  qualityStatus?: 'pending' | 'ready' | 'failed';
   sourceShortSide?: number;
   createdAt: string;
   updatedAt: string;
@@ -246,9 +246,6 @@ export interface PayoutTransaction {
   updatedAt?: string;
   processedAt?: string;
   adminNotes?: string;
-  adminMessage?: string;
-  rejectionReason?: string;
-  deductedFromWallet?: boolean;
   userName?: string;
   userEmail?: string;
   avatarUrl?: string;
@@ -267,8 +264,7 @@ export interface MonetizationData {
   hasWalletOverride?: boolean;
   hasEarningsOverride?: boolean;
   estimatedMonthlyRevenue: number;
-  rpm: number; // Revenue per 1k views (₹)
-  ratePer10kViews?: number; // Revenue per 10,000 views (₹)
+  rpm: number; // Revenue per 1k views (₹15 - ₹45)
   cpm: number;
   totalViews: number;
   monetizedViews: number;
@@ -428,7 +424,6 @@ export interface AdMobConfig {
   isMaintenanceMode?: boolean;
   minWithdrawalAmount?: number;
   earningRatePer1000Views?: number;
-  earningRatePer10kViews?: number;
   announcementText?: string;
   isUploadAllowed?: boolean;
   appVersion?: string;
