@@ -1,15 +1,8 @@
 // @ts-nocheck
 import path from 'pathe';
-import fs from '../shims/fs';
-import { spawn } from '../shims/child_process';
 import { VideoQualityOption, VideoQualityLevel } from '@/legacy-app/types';
 
-const UPLOADS_DIR = path.resolve('/', 'uploads');
-const QUALITIES_DIR = path.join(UPLOADS_DIR, 'qualities');
-
-if (!fs.existsSync(QUALITIES_DIR)) {
-  fs.mkdirSync(QUALITIES_DIR, { recursive: true });
-}
+export const REAL_QUALITY_LEVELS = ['260p', '360p', '460p', '720p', '1080p'] as const;
 
 export interface QualityPreset {
   quality: VideoQualityLevel;
@@ -27,16 +20,14 @@ export const QUALITY_PRESETS: QualityPreset[] = [
   { quality: '260p', height: 260, label: '260p (Super Saver / 240p)', resolution: '426x260', bitrate: '250k' },
 ];
 
-// Active transcoding jobs tracker to avoid duplicate simultaneous ffmpeg processes
-const activeJobs = new Set<string>();
-
 /**
  * Builds the complete list of video quality options with stream URLs and aliases
+ * strictly from persisted qualityFiles (never theoretical presets).
  */
 export function buildQualityOptions(
-  mediaId: string, 
-  baseUrl: string, 
-  _originalWidth?: number, 
+  mediaId: string,
+  baseUrl: string,
+  _originalWidth?: number,
   _originalHeight?: number,
   qualityFiles: Record<string, string> = {}
 ): { qualities: VideoQualityOption[]; qualityUrls: Record<string, string> } {
@@ -49,7 +40,6 @@ export function buildQualityOptions(
     url: `${baseUrl}/api/v1/media/stream/${mediaId}?quality=${preset.quality}`
   }));
 
-  // Add Auto quality option at the top of the list
   qualities.unshift({
     quality: 'auto',
     label: 'Auto (Recommended / Original)',
@@ -81,100 +71,72 @@ export function normalizeQuality(raw?: string): VideoQualityLevel | 'auto' {
 }
 
 /**
- * Resolves the file path for the requested quality.
- * If the transcoded file already exists, returns it.
- * If not, triggers background transcoding with ffmpeg and returns original file path for instant playback.
+ * Safely parse video track dimensions & duration using pure JS mediabunny metadata reader.
+ * Works on hosted runtime without native binaries.
  */
-export function resolveQualityFile(storedName: string, rawQuality?: string): { filePath: string; isTranscoded: boolean } {
-  const quality = normalizeQuality(rawQuality);
-  const originalPath = path.join(UPLOADS_DIR, storedName);
-
-  if (quality === 'auto') {
-    return { filePath: originalPath, isTranscoded: false };
-  }
-
-  const preset = QUALITY_PRESETS.find(p => p.quality === quality);
-  if (!preset) {
-    return { filePath: originalPath, isTranscoded: false };
-  }
-
-  const ext = path.extname(storedName);
-  const baseName = path.basename(storedName, ext);
-  const qualityFileName = `${baseName}_${quality}.mp4`;
-  const qualityFilePath = path.join(QUALITIES_DIR, qualityFileName);
-
-  // If already transcoded, serve the optimized quality file directly
-  if (fs.existsSync(qualityFilePath)) {
+export async function extractVideoMetadata(file?: Blob): Promise<{
+  width?: number;
+  height?: number;
+  duration?: number;
+  sourceShortSide?: number;
+}> {
+  if (!file || typeof file.arrayBuffer !== 'function') return {};
+  try {
+    const { Input, BlobSource, ALL_FORMATS } = await import('mediabunny');
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
     try {
-      const stat = fs.statSync(qualityFilePath);
-      if (stat.size > 1000) {
-        return { filePath: qualityFilePath, isTranscoded: true };
-      }
-    } catch {
-      // ignore
+      const track = await input.getPrimaryVideoTrack();
+      if (!track) return {};
+      const width = await track.getDisplayWidth();
+      const height = await track.getDisplayHeight();
+      const duration = await input.computeDuration().catch(() => undefined);
+      const sourceShortSide = width && height ? Math.min(width, height) : undefined;
+      return {
+        width: width || undefined,
+        height: height || undefined,
+        duration: duration && Number.isFinite(duration) ? duration : undefined,
+        sourceShortSide
+      };
+    } finally {
+      input.dispose();
     }
+  } catch {
+    return {};
   }
-
-  // Trigger background transcode if not already running
-  if (fs.existsSync(originalPath) && !activeJobs.has(qualityFileName)) {
-    transcodeVideoToQuality(originalPath, qualityFilePath, preset.height, qualityFileName);
-  }
-
-  // Instant fallback to original so user never waits for transcoding
-  return { filePath: originalPath, isTranscoded: false };
 }
 
 /**
- * Transcodes a video file to a specific height using ffmpeg
+ * Verify a separately encoded MP4 variant matches the requested quality resolution,
+ * persist it to storage, and return the storage key & size.
  */
-function transcodeVideoToQuality(
-  inputPath: string, 
-  outputPath: string, 
-  targetHeight: number, 
-  jobKey: string
-): void {
-  activeJobs.add(jobKey);
-
-  const tempOutput = `${outputPath}.tmp.mp4`;
-
-  // Scale height to targetHeight, keeping aspect ratio (even dimensions)
-  const scaleFilter = `scale=-2:'min(ih,${targetHeight})'`;
-
-  const args = [
-    '-y',
-    '-i', inputPath,
-    '-vf', scaleFilter,
-    '-c:v', 'libx264',
-    '-preset', 'ultrafast',
-    '-crf', '26',
-    '-c:a', 'aac',
-    '-b:a', '96k',
-    '-movflags', '+faststart',
-    tempOutput
-  ];
-
-  const proc = spawn('ffmpeg', args, { stdio: 'ignore' });
-
-  proc.on('close', (code) => {
-    activeJobs.delete(jobKey);
-    if (code === 0 && fs.existsSync(tempOutput)) {
-      try {
-        fs.renameSync(tempOutput, outputPath);
-      } catch (err) {
-        console.warn('Failed to rename transcoded quality file:', err);
-      }
-    } else {
-      if (fs.existsSync(tempOutput)) {
-        try { fs.unlinkSync(tempOutput); } catch {}
-      }
+export async function verifyAndSaveQualityMp4(
+  item: any,
+  quality: string,
+  file: File | undefined,
+  saveUpload: (name: string, file: File, mimeType: string) => Promise<void>
+): Promise<{ ok: true; storedName: string; size: number; width: number; height: number } | { ok: false; status: number; error: string }> {
+  if (!(REAL_QUALITY_LEVELS as readonly string[]).includes(quality)) {
+    return { ok: false, status: 400, error: 'Invalid quality' };
+  }
+  if (!file || file.size < 1000) {
+    return { ok: false, status: 400, error: 'Quality file missing' };
+  }
+  const { Input, BlobSource, MP4 } = await import('mediabunny');
+  const input = new Input({ source: new BlobSource(file), formats: [MP4] });
+  let dimensions: { width: number; height: number };
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return { ok: false, status: 400, error: 'MP4 video track missing' };
+    dimensions = { width: await track.getDisplayWidth(), height: await track.getDisplayHeight() };
+    if (Math.min(dimensions.width, dimensions.height) !== parseInt(quality, 10)) {
+      return { ok: false, status: 400, error: 'File resolution does not match selected quality' };
     }
-  });
-
-  proc.on('error', (err) => {
-    activeJobs.delete(jobKey);
-    console.warn('FFmpeg transcoding error:', err);
-    if (fs.existsSync(tempOutput)) {
-      try { fs.unlinkSync(tempOutput); } catch {}
-    }
-  });
+  } finally {
+    input.dispose();
+  }
+  const ext = path.extname(item.storedName || '');
+  const baseName = path.basename(item.storedName || item.id, ext);
+  const name = `qualities/${baseName}_${quality}.mp4`;
+  await saveUpload(name, file, 'video/mp4');
+  return { ok: true, storedName: name, size: file.size, width: dimensions.width, height: dimensions.height };
 }

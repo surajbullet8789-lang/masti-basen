@@ -7,6 +7,7 @@ const PROFILE_FIELDS = [
   'username',
   'avatarUrl',
   'bio',
+  'socialLinks',
   'phoneNumber',
   'privacySettings',
   'notificationSettings',
