@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { MediaFile, MonetizationData, CreatorProfileItem } from '../types.js';
 import { api, formatDate, formatBytes, resolveMediaUrl } from '../services/api.js';
 import { UserMonetizationCard } from './UserMonetizationCard.js';
@@ -136,11 +137,18 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
           (m.folder && m.folder.toLowerCase() === item.id.toLowerCase()) ||
           (m.folder && item.email && m.folder.toLowerCase() === item.email.toLowerCase())
       );
-      const computedLikes = userMedia.reduce((sum, m) => sum + (m.likes || 0), 0);
+      const computedLikes = userMedia.reduce((sum, m) => sum + (m.likesCount || 0), 0);
+      const computedComments = userMedia.reduce((sum, m) => sum + (m.commentsCount || 0), 0);
+      const computedShares = userMedia.reduce((sum, m) => sum + (m.sharesCount || 0), 0);
+      const computedSaves = userMedia.reduce((sum, m) => sum + (m.savesCount || 0), 0);
       return {
         ...item,
+        postsCount: userMedia.length,
         mediaCount: userMedia.length,
-        likesCount: item.likesCount || computedLikes
+        likesCount: item.likesCount ?? computedLikes,
+        commentsCount: item.commentsCount ?? computedComments,
+        sharesCount: item.sharesCount ?? computedShares,
+        savesCount: item.savesCount ?? computedSaves
       };
     });
   }, [creators, media]);
@@ -212,14 +220,15 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
       }
 
       // Status filter
+      const uMonetized = Boolean(
+        u.monetization?.isEnabled === true ||
+        u.monetization?.monetizationStatus === 'active' ||
+        u.monetization?.monetizationStatus === 'approved'
+      );
       if (statusFilter === 'monetized') {
-        if (u.monetization?.isEnabled === false || u.monetization?.monetizationStatus === 'disabled') {
-          return false;
-        }
+        if (!uMonetized) return false;
       } else if (statusFilter === 'disabled') {
-        if (u.monetization?.isEnabled !== false && u.monetization?.monetizationStatus !== 'disabled') {
-          return false;
-        }
+        if (uMonetized) return false;
       } else if (statusFilter === 'has_media') {
         if (u.mediaCount === 0) return false;
       }
@@ -340,10 +349,10 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100 animate-in fade-in duration-150 h-[100dvh] w-[100dvw] overflow-hidden">
+  return createPortal(
+    <div className="fixed inset-0 z-[200] flex flex-col bg-slate-950 text-slate-100 animate-in fade-in duration-150 h-[100dvh] w-[100dvw] overflow-hidden">
       {/* ========================================================================= */}
       {/* 1. FULLSCREEN TOP NAVIGATION & ACTION BAR */}
       {/* ========================================================================= */}
@@ -557,8 +566,12 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
               filteredUsers.map((item) => {
                 const isSelected = selectedUserIds.has(item.id);
                 const isActive = activeUser?.id === item.id;
-                const isMonetized = item.monetization?.isEnabled !== false && item.monetization?.monetizationStatus !== 'disabled';
-                const walletBalance = item.monetization?.walletBalance ?? 142.91;
+                const isMonetized = Boolean(
+                  item.monetization?.isEnabled === true ||
+                  item.monetization?.monetizationStatus === 'active' ||
+                  item.monetization?.monetizationStatus === 'approved'
+                );
+                const walletBalance = item.monetization?.walletBalance ?? 0;
 
                 return (
                   <div
@@ -823,18 +836,38 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                 </div>
 
                 {/* Numeric Stats */}
-                <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                    <span className="text-sm font-black text-white block">{activeUser.followersCount || 0}</span>
-                    <span className="text-[9px] uppercase font-bold text-slate-500">Followers</span>
+                <div className="space-y-2 mt-3 text-center">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-white block">{activeUserMedia.length}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Posts</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-purple-300 block">{activeUser.followersCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Followers</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-slate-200 block">{activeUser.followingCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Following</span>
+                    </div>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                    <span className="text-sm font-black text-white block">{activeUserMedia.length}</span>
-                    <span className="text-[9px] uppercase font-bold text-slate-500">Folder Uploads</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                    <span className="text-sm font-black text-rose-400 block">{activeUser.likesCount || 0}</span>
-                    <span className="text-[9px] uppercase font-bold text-slate-500">Total Likes</span>
+                  <div className="grid grid-cols-4 gap-2">
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-black text-rose-400 block">{activeUser.likesCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Likes</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-black text-cyan-400 block">{activeUser.commentsCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Comments</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-black text-emerald-400 block">{activeUser.sharesCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Shares</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-black text-amber-400 block">{activeUser.savesCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Saves</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -941,6 +974,7 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

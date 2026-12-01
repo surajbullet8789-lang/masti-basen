@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { MediaFile, MediaType, CreatorProfileItem } from '../types.js';
 import { api, formatBytes, formatDate, resolveMediaUrl } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -163,6 +164,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   const [likesCounts, setLikesCounts] = useState<Record<string, number>>({});
   const [commentsCounts, setCommentsCounts] = useState<Record<string, number>>({});
   const [sharesCounts, setSharesCounts] = useState<Record<string, number>>({});
+  const [savesCounts, setSavesCounts] = useState<Record<string, number>>({});
 
   const { isAuthenticated, user, isAdmin } = useAuth();
   const { showToast } = useToast();
@@ -228,6 +230,22 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     }
   }, [user?.id, user?.email]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const anyModalOpen = Boolean(
+      selectedCreatorDetail || deleteConfirmId || isBatchDeleting || editingMedia || inspectedMedia
+    );
+    if (!anyModalOpen) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [selectedCreatorDetail, deleteConfirmId, isBatchDeleting, editingMedia, inspectedMedia]);
+
   const handleToggleBookmark = async (item: MediaFile, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
@@ -242,6 +260,12 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
           }
           return next;
         });
+        if (res.savesCount !== undefined) {
+          setSavesCounts((prev) => ({
+            ...prev,
+            [item.id]: res.savesCount
+          }));
+        }
         showToast('success', res.isBookmarked ? 'Saved to Bookmarks' : 'Removed from Bookmarks', res.isBookmarked ? 'Video saved to your collection.' : 'Video removed.');
       }
     } catch (err: any) {
@@ -1079,16 +1103,34 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                     {/* Stats Matrix */}
                     <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-center">
                       <div className="p-2 rounded-xl bg-slate-950 border border-slate-800/80">
-                        <span className="text-xs font-bold text-white block">{creator.followersCount || 0}</span>
+                        <span className="text-xs font-bold text-white block">{creatorMediaCount}</span>
+                        <span className="text-[9px] text-slate-400 uppercase tracking-wider">Posts</span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-slate-950 border border-slate-800/80">
+                        <span className="text-xs font-bold text-purple-300 block">{creator.followersCount || 0}</span>
                         <span className="text-[9px] text-slate-400 uppercase tracking-wider">Followers</span>
                       </div>
                       <div className="p-2 rounded-xl bg-slate-950 border border-slate-800/80">
-                        <span className="text-xs font-bold text-white block">{creatorMediaCount}</span>
-                        <span className="text-[9px] text-slate-400 uppercase tracking-wider">Uploads</span>
+                        <span className="text-xs font-bold text-slate-200 block">{creator.followingCount || 0}</span>
+                        <span className="text-[9px] text-slate-400 uppercase tracking-wider">Following</span>
                       </div>
-                      <div className="p-2 rounded-xl bg-slate-950 border border-slate-800/80">
-                        <span className="text-xs font-bold text-rose-400 block">{creator.likesCount || 0}</span>
-                        <span className="text-[9px] text-slate-400 uppercase tracking-wider">Likes</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                      <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
+                        <span className="text-[11px] font-bold text-rose-400 block">{creator.likesCount || 0}</span>
+                        <span className="text-[8px] text-slate-400 uppercase tracking-wider">Likes</span>
+                      </div>
+                      <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
+                        <span className="text-[11px] font-bold text-cyan-400 block">{creator.commentsCount || 0}</span>
+                        <span className="text-[8px] text-slate-400 uppercase tracking-wider">Comments</span>
+                      </div>
+                      <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
+                        <span className="text-[11px] font-bold text-emerald-400 block">{creator.sharesCount || 0}</span>
+                        <span className="text-[8px] text-slate-400 uppercase tracking-wider">Shares</span>
+                      </div>
+                      <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
+                        <span className="text-[11px] font-bold text-amber-400 block">{creator.savesCount || 0}</span>
+                        <span className="text-[8px] text-slate-400 uppercase tracking-wider">Saves</span>
                       </div>
                     </div>
                   </div>
@@ -1267,6 +1309,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                         if (creatorMatch) {
                           setSelectedCreatorDetail(creatorMatch);
                         } else {
+                          const creatorItems = media.filter(m => m.userId === item.userId || (item.userEmail && m.userEmail === item.userEmail));
                           setSelectedCreatorDetail({
                             id: item.userId || 'usr_creator',
                             name: creatorDisplayName,
@@ -1274,11 +1317,15 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                             email: item.userEmail || '',
                             role: 'user',
                             avatarUrl: item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(item.userEmail || item.userId || 'user')}`,
-                            followersCount: 154,
-                            followingCount: 32,
-                            mediaCount: 1,
-                            likesCount: item.likesCount || 0,
-                            badge: 'Verified Creator',
+                            followersCount: 0,
+                            followingCount: 0,
+                            postsCount: creatorItems.length || 1,
+                            mediaCount: creatorItems.length || 1,
+                            likesCount: creatorItems.reduce((sum, m) => sum + (likesCounts[m.id] ?? m.likesCount ?? 0), 0),
+                            commentsCount: creatorItems.reduce((sum, m) => sum + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0),
+                            sharesCount: creatorItems.reduce((sum, m) => sum + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0),
+                            savesCount: creatorItems.reduce((sum, m) => sum + (savesCounts[m.id] ?? m.savesCount ?? 0), 0),
+                            badge: 'Creator',
                             bio: 'Masti Video Creator & Content Contributor 🎥✨'
                           });
                         }
@@ -1426,6 +1473,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       title={bookmarkedMediaIds.has(item.id) ? 'Saved' : 'Save Reel'}
                     >
                       <Bookmark className={`w-3.5 h-3.5 ${bookmarkedMediaIds.has(item.id) ? 'fill-current text-amber-400' : ''}`} />
+                      <span className="text-[11px] font-mono">{savesCounts[item.id] ?? item.savesCount ?? 0}</span>
                     </button>
 
                     {/* Inspect Info / Details Button */}
@@ -1712,9 +1760,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
       )}
 
       {/* ----------------- VIDEO / ASSET DETAIL INSPECTOR MODAL ----------------- */}
-      {inspectedMedia && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-5 shadow-2xl">
+      {inspectedMedia && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileVideo className="w-5 h-5 text-indigo-400" />
@@ -1855,25 +1903,28 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* ----------------- CREATOR PROFILE DETAIL MODAL ----------------- */}
-      {selectedCreatorDetail && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full h-full sm:h-auto sm:max-w-xl max-h-[100vh] sm:max-h-[92vh] overflow-y-auto sm:rounded-2xl bg-slate-900 border-0 sm:border border-purple-900/50 p-4 sm:p-6 space-y-4 sm:space-y-5 shadow-2xl">
-            <div className="flex items-center justify-between sticky top-0 bg-slate-900/95 backdrop-blur-md pb-3 z-10 border-b border-slate-800/60 pt-2 sm:pt-0">
-              <div className="flex items-center gap-2">
-                <Users className="w-5 h-5 text-purple-400" />
-                <h3 className="text-sm sm:text-base font-bold text-white">Masti Creator Profile Details</h3>
-              </div>
-              <button
-                onClick={() => setSelectedCreatorDetail(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* ----------------- CREATOR PROFILE DETAIL MODAL (FULLSCREEN) ----------------- */}
+      {selectedCreatorDetail && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex flex-col bg-slate-950 text-slate-100 h-[100dvh] w-[100dvw] overflow-hidden animate-in fade-in duration-150">
+          <div className="h-14 sm:h-16 px-4 sm:px-6 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between shrink-0 z-10">
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-purple-400" />
+              <h3 className="text-sm sm:text-base font-bold text-white">Masti Creator Profile Details</h3>
             </div>
+            <button
+              onClick={() => setSelectedCreatorDetail(null)}
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <div className="max-w-4xl mx-auto w-full space-y-4 sm:space-y-5 pb-6">
 
             {/* Profile Hero Header */}
             <div className="flex items-center gap-3 sm:gap-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-purple-950/80 to-slate-950 border border-purple-800/40">
@@ -1971,6 +2022,52 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                 <span className="text-slate-200 block mt-0.5 truncate select-all" title={selectedCreatorDetail.email}>{selectedCreatorDetail.email || 'None'}</span>
               </div>
             </div>
+
+            {/* Creator Stats Summary: Posts, Followers, Following, Likes, Comments, Shares, Saves */}
+            {(() => {
+              const creatorItems = media.filter(m => m.userId === selectedCreatorDetail.id || (selectedCreatorDetail.email && m.userEmail?.toLowerCase() === selectedCreatorDetail.email.toLowerCase()));
+              const posts = selectedCreatorDetail.postsCount ?? (creatorItems.length || selectedCreatorDetail.mediaCount || 0);
+              const likes = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (likesCounts[m.id] ?? m.likesCount ?? 0), 0) : (selectedCreatorDetail.likesCount || 0);
+              const comments = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0) : (selectedCreatorDetail.commentsCount || 0);
+              const shares = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0) : (selectedCreatorDetail.sharesCount || 0);
+              const saves = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (savesCounts[m.id] ?? m.savesCount ?? 0), 0) : (selectedCreatorDetail.savesCount || 0);
+              return (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-white block">{posts}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Posts</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-purple-300 block">{selectedCreatorDetail.followersCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Followers</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-sm font-black text-slate-200 block">{selectedCreatorDetail.followingCount || 0}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Following</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 text-center">
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-bold text-rose-400 block">{likes}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Likes</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-bold text-cyan-400 block">{comments}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Comments</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-bold text-emerald-400 block">{shares}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Shares</span>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-bold text-amber-400 block">{saves}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Saves</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Admin Verification Control */}
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
@@ -2091,14 +2188,16 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                 <span>{followingUserIds.has(selectedCreatorDetail.id) ? 'Following' : 'Follow Creator'}</span>
               </button>
             </div>
+            </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Edit Metadata Modal */}
-      {editingMedia && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+      {editingMedia && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Edit2 className="w-4 h-4 text-purple-400" />
               Edit Media & Creator Details
@@ -2239,12 +2338,13 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Single Delete Confirm Modal */}
-      {deleteConfirmId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      {deleteConfirmId && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-4 shadow-2xl">
             <h3 className="text-base font-bold text-white">Confirm Delete</h3>
             <p className="text-xs text-slate-400">
@@ -2267,12 +2367,13 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Batch Delete Confirm Modal */}
-      {isBatchDeleting && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+      {isBatchDeleting && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-800 p-6 space-y-4 shadow-2xl">
             <h3 className="text-base font-bold text-white">Batch Delete Media</h3>
             <p className="text-xs text-slate-400">
@@ -2295,7 +2396,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Official Poster Selector Modal */}

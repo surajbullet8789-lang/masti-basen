@@ -233,10 +233,14 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
 
       {/* Main Content Area with elastic bounce */}
       <div
-        style={{
-          transform: `translateY(${pullDistance > 0 ? pullDistance * 0.25 : 0}px)`,
-          transition: isDraggingRef.current ? 'none' : 'transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)',
-        }}
+        style={
+          pullDistance > 0
+            ? {
+                transform: `translateY(${pullDistance * 0.25}px)`,
+                transition: isDraggingRef.current ? 'none' : 'transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)',
+              }
+            : undefined
+        }
         className="w-full max-w-full flex-1 flex flex-col overflow-x-hidden min-w-0"
       >
         {children}

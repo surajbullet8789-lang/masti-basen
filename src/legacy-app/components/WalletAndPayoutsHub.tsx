@@ -30,23 +30,28 @@ export const WalletAndPayoutsHub: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Fetch registered creators/users
+  const isUserMonetized = (u: any): boolean => {
+    const status = u?.monetization?.monetizationStatus;
+    return Boolean(u?.monetization?.isEnabled === true || status === 'active' || status === 'approved');
+  };
+
+  // Fetch registered creators/users (only those with monetization enabled)
   const loadUsers = async () => {
     setLoadingUsers(true);
     try {
       const res = await api.getAdminUsers();
       if (res.success && res.data && Array.isArray(res.data) && res.data.length > 0) {
-        setUsersList(res.data);
+        const monetizedOnly = res.data.filter(isUserMonetized);
+        setUsersList(monetizedOnly);
         if (!selectedUserId) {
-          const current = user ? res.data.find((u: any) => u.id === user.id || u.email === user.email) : null;
-          const chosen = current || res.data[0] || null;
-          if (chosen) {
-            setSelectedUserId(chosen.id);
-            setSelectedUser(chosen);
-          }
+          const current = user ? monetizedOnly.find((u: any) => u.id === user.id || u.email === user.email) : null;
+          const chosen = current || monetizedOnly[0] || null;
+          setSelectedUserId(chosen ? chosen.id : '');
+          setSelectedUser(chosen);
         } else {
-          const matched = res.data.find((u: any) => u.id === selectedUserId);
-          if (matched) setSelectedUser(matched);
+          const matched = monetizedOnly.find((u: any) => u.id === selectedUserId) || monetizedOnly[0] || null;
+          setSelectedUserId(matched ? matched.id : '');
+          setSelectedUser(matched);
         }
         setLoadingUsers(false);
         return;
@@ -58,17 +63,22 @@ export const WalletAndPayoutsHub: React.FC = () => {
     try {
       const creatorsRes = await api.getCreators();
       if (creatorsRes.success && creatorsRes.data) {
-        setUsersList(creatorsRes.data);
-        if (!selectedUserId && creatorsRes.data.length > 0) {
-          const current = user ? creatorsRes.data.find((u: any) => u.id === user.id || u.email === user.email) : null;
-          const chosen = current || creatorsRes.data[0];
+        const monetizedOnly = creatorsRes.data.filter(isUserMonetized);
+        setUsersList(monetizedOnly);
+        if (!selectedUserId && monetizedOnly.length > 0) {
+          const current = user ? monetizedOnly.find((u: any) => u.id === user.id || u.email === user.email) : null;
+          const chosen = current || monetizedOnly[0];
           if (chosen) {
             setSelectedUserId(chosen.id);
             setSelectedUser(chosen);
           }
         } else if (selectedUserId) {
-          const matched = creatorsRes.data.find((u: any) => u.id === selectedUserId);
-          if (matched) setSelectedUser(matched);
+          const matched = monetizedOnly.find((u: any) => u.id === selectedUserId) || monetizedOnly[0] || null;
+          setSelectedUserId(matched ? matched.id : '');
+          setSelectedUser(matched);
+        } else {
+          setSelectedUserId('');
+          setSelectedUser(null);
         }
       }
     } catch (e) {
@@ -88,6 +98,7 @@ export const WalletAndPayoutsHub: React.FC = () => {
   };
 
   const filteredUsers = usersList.filter(u => {
+    if (!isUserMonetized(u)) return false;
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -111,11 +122,11 @@ export const WalletAndPayoutsHub: React.FC = () => {
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
                   <span>Live Wallet & Payouts Hub</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500 text-slate-950 font-extrabold uppercase">
-                    Live Cloud Sync
+                    Monetized Only
                   </span>
                 </h1>
                 <p className="text-xs text-slate-300">
-                  Masti Video App & Masti Bash 100% Real-Time Parity
+                  Sirf wahi accounts dikhte hain jinka Masti Video App par Monetization ENABLE hai
                 </p>
               </div>
             </div>
@@ -137,22 +148,22 @@ export const WalletAndPayoutsHub: React.FC = () => {
         <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-emerald-500/20 text-xs text-slate-300 space-y-2">
           <div className="flex items-center gap-2 font-bold text-emerald-300">
             <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Bilkul Real-Time Live Sync (No Fake Data)</span>
+            <span>Bilkul Real-Time Live Sync (Sirf Monetize Enabled Accounts)</span>
           </div>
           <p className="text-[11px] leading-relaxed text-slate-300">
-            Jitna balance <strong>Masti Video App</strong> par creator ke wallet me dikhega, bilkul wahi live balance yahan <strong>Masti Bash</strong> me dikhta hai.
-            Yahan se aap kisi bhi creator ki monetization ko <strong>Enable / Disable</strong> kar sakte hain, aur <strong>Masti Bash se direct live UPI withdrawal / payout</strong> bhi kar sakte hain!
+            Yahan sirf unhi creators ka account dikhta hai jinka <strong>Masti Video App par Monetization ON (Active)</strong> hai.
+            Jitna balance app par creator ke wallet me hoga, wahi live balance yahan dikhega.
           </p>
         </div>
       </div>
 
-      {/* ---------------- CREATOR SELECTOR BAR (FOR ADMIN / MULTI-USER) ---------------- */}
+      {/* ---------------- CREATOR SELECTOR BAR (MONETIZED ACCOUNTS ONLY) ---------------- */}
       <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-indigo-400" />
             <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Select Creator / Account ({usersList.length})
+              Monetized Creators ({filteredUsers.length})
             </span>
           </div>
 
@@ -173,8 +184,8 @@ export const WalletAndPayoutsHub: React.FC = () => {
         <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
           {filteredUsers.map((u) => {
             const isSelected = u.id === selectedUserId;
-            const balance = u.monetization?.walletBalance ?? 142.91;
-            const isMonetized = u.monetization?.isEnabled !== false;
+            const balance = u.monetization?.walletBalance ?? 0;
+            const isMonetized = isUserMonetized(u);
 
             return (
               <button
@@ -226,15 +237,27 @@ export const WalletAndPayoutsHub: React.FC = () => {
             userAvatar={selectedUser.avatarUrl}
             initialData={selectedUser.monetization}
             onUpdate={(updated) => {
-              setSelectedUser(prev => prev ? { ...prev, monetization: updated } : null);
-              setUsersList(prev => prev.map(u => u.id === selectedUser.id ? { ...u, monetization: updated } : u));
+              const stillMonetized = updated?.isEnabled === true || updated?.monetizationStatus === 'active' || updated?.monetizationStatus === 'approved';
+              if (!stillMonetized) {
+                setUsersList(prev => {
+                  const next = prev.filter(u => u.id !== selectedUser.id);
+                  setSelectedUser(next[0] || null);
+                  setSelectedUserId(next[0]?.id || '');
+                  return next;
+                });
+              } else {
+                setSelectedUser(prev => prev ? { ...prev, monetization: updated } : null);
+                setUsersList(prev => prev.map(u => u.id === selectedUser.id ? { ...u, monetization: updated } : u));
+              }
             }}
             canControl={true}
           />
         </div>
       ) : (
         <div className="p-8 text-center rounded-2xl bg-slate-900 border border-slate-800 text-slate-400 text-xs">
-          Loading creator wallet details...
+          {loadingUsers
+            ? 'Loading monetized creator accounts...'
+            : 'Abhi kisi user ka Masti Video App par Monetization ENABLE nahi hai. Sirf monetize enable accounts yahan dikhenge.'}
         </div>
       )}
     </div>

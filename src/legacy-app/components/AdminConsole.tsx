@@ -80,6 +80,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
     totalCount: 0
   });
   const [selectedMonetizeUser, setSelectedMonetizeUser] = useState<AdminUserItem | null>(null);
+  const [userMonetizeFilter, setUserMonetizeFilter] = useState<'monetized' | 'all'>('monetized');
 
   // Admin Profile (User ID & DP) Editor State
   const [adminTargetId, setAdminTargetId] = useState<string>('');
@@ -104,8 +105,6 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
     customAdUnits: [] as CustomAdMobUnit[],
     adFrequency: 4,
     reelsAdFrequency: 4,
-    earningRatePer10kViews: 100,
-    earningRatePer1000Views: 10,
     testMode: true
   });
   const [useCustomFrequency, setUseCustomFrequency] = useState(false);
@@ -115,22 +114,14 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
   const [savingAdmob, setSavingAdmob] = useState(false);
   const [hasUnsavedAdmob, setHasUnsavedAdmob] = useState(false);
   const [lastSavedAdmobAt, setLastSavedAdmobAt] = useState<string | null>(null);
-  const [adjustingUserId, setAdjustingUserId] = useState<string | null>(null);
   const { showToast } = useToast();
 
   const normalizeLoadedAdmob = (raw: any) => {
     const freq = Math.max(1, Math.floor(Number(raw?.adFrequency ?? raw?.reelsAdFrequency ?? 4) || 4));
-    const rate10k = raw?.earningRatePer10kViews !== undefined
-      ? Math.max(0, Number(raw.earningRatePer10kViews))
-      : (raw?.earningRatePer1000Views !== undefined
-          ? Math.max(0, Number((Number(raw.earningRatePer1000Views) * 10).toFixed(2)))
-          : 100);
     return {
       ...raw,
       adFrequency: freq,
       reelsAdFrequency: freq,
-      earningRatePer10kViews: rate10k,
-      earningRatePer1000Views: Number((rate10k / 10).toFixed(4)),
       appOpenAdUnitId: raw?.appOpenAdUnitId ?? '',
       customAdUnits: Array.isArray(raw?.customAdUnits) ? raw.customAdUnits : [],
     };
@@ -196,7 +187,6 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
       const units: CustomAdMobUnit[] = Array.isArray(payload?.customAdUnits) ? payload.customAdUnits : [];
       const firstEnabled = (t: CustomAdMobUnit['adType']) =>
         units.find((u) => u.adType === t && u.enabled)?.unitId || '';
-      const rate10k = Math.max(0, Number(payload?.earningRatePer10kViews ?? 100) || 0);
       const res = await api.updateAdMobConfig({
         ...payload,
         bannerAdUnitId: firstEnabled('banner'),
@@ -207,11 +197,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
         customAdUnits: units,
         adFrequency: freq,
         reelsAdFrequency: freq,
-        earningRatePer10kViews: rate10k,
-        earningRatePer1000Views: Number((rate10k / 10).toFixed(4)),
       });
       if (res.success) {
-        const saved = normalizeLoadedAdmob(res.data || { ...payload, adFrequency: freq, reelsAdFrequency: freq, earningRatePer10kViews: rate10k });
+        const saved = normalizeLoadedAdmob(res.data || { ...payload, adFrequency: freq, reelsAdFrequency: freq });
         setAdmobConfig(saved);
         setUseCustomFrequency(!PRESET_AD_FREQUENCIES.includes(saved.adFrequency));
         setHasUnsavedAdmob(false);
@@ -227,30 +215,6 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
       return false;
     } finally {
       setSavingAdmob(false);
-    }
-  };
-
-  const handleQuickUserDelta = async (u: AdminUserItem, delta: number) => {
-    setAdjustingUserId(u.id);
-    try {
-      const res = await api.updateMonetizationControl(u.id, {
-        walletDelta: delta,
-        earningsDelta: delta
-      });
-      if (res.success && res.data) {
-        setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
-        showToast(
-          'success',
-          delta > 0 ? 'Earning Badhayi Gayi' : 'Earning Ghatayi Gayi',
-          `${u.name}: ${delta > 0 ? '+' : '-'}₹${Math.abs(delta)} • Wallet: ₹${Number(res.data.walletBalance || 0).toFixed(2)}`
-        );
-      } else {
-        showToast('error', 'Failed', res.error || 'Earning update nahi ho saki');
-      }
-    } catch (err: any) {
-      showToast('error', 'Error', err.message || 'Earning update failed');
-    } finally {
-      setAdjustingUserId(null);
     }
   };
 
@@ -944,133 +908,43 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
         </div>
       </form>
 
-      {/* Registered Users Table & Mobile Cards */}
-      <div className="p-4 sm:p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      {/* Registered Users Table */}
+      <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h3 className="text-base font-bold text-white flex items-center gap-2">
             <Users className="w-5 h-5 text-indigo-400" />
-            <span>Registered Users &amp; Account Earnings Control</span>
+            <span>
+              {userMonetizeFilter === 'monetized' ? 'Monetize Enabled Accounts' : 'All Registered Users & Roles'}
+            </span>
           </h3>
-          <span className="text-[11px] text-slate-400">
-            Har user ki earning kam/jyada aur 10,000 views rate set karein
-          </span>
+
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setUserMonetizeFilter('monetized')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                userMonetizeFilter === 'monetized'
+                  ? 'bg-emerald-600 text-slate-950 shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Monetize Enabled ({users.filter(u => u.monetization?.isEnabled === true || u.monetization?.monetizationStatus === 'active' || u.monetization?.monetizationStatus === 'approved').length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setUserMonetizeFilter('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                userMonetizeFilter === 'all'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              All Users ({users.length})
+            </button>
+          </div>
         </div>
 
-        {/* Mobile Cards View */}
-        <div className="grid grid-cols-1 gap-3 md:hidden">
-          {users.map((u) => {
-            const rate10k = u.monetization?.ratePer10kViews ?? Number(((u.monetization?.rpm ?? 10) * 10).toFixed(2));
-            return (
-              <div key={u.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-xs text-indigo-400 overflow-hidden shrink-0">
-                      {u.avatarUrl ? (
-                        <img
-                          src={u.avatarUrl}
-                          alt={u.name}
-                          className="w-full h-full object-cover"
-                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                        />
-                      ) : (
-                        u.name.charAt(0).toUpperCase()
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold text-white truncate">{u.name}</span>
-                        {u.isVerified && (
-                          <span className="w-3.5 h-3.5 rounded-full bg-blue-500 text-white flex items-center justify-center text-[9px] shrink-0">✓</span>
-                        )}
-                      </div>
-                      <span className="text-[10px] font-mono text-amber-400/90 block truncate">ID: {u.id}</span>
-                      <span className="text-[10px] font-mono text-slate-400 block truncate">{u.email}</span>
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase shrink-0 ${
-                      u.role === 'admin'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
-                    }`}
-                  >
-                    {u.role}
-                  </span>
-                </div>
-
-                {/* Earnings & 10k Rate Summary + Quick +/- */}
-                <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
-                  <div className="text-[11px] font-mono space-y-0.5">
-                    <div className="text-emerald-400 font-bold">
-                      Wallet: ₹{(u.monetization?.walletBalance ?? 0).toFixed(2)}
-                    </div>
-                    <div className="text-indigo-300">
-                      Total: ₹{(u.monetization?.totalEarnings ?? 0).toFixed(2)}
-                    </div>
-                    <div className="text-cyan-300 font-semibold">
-                      10k Views: ₹{Number(rate10k).toFixed(2)}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={adjustingUserId === u.id}
-                      onClick={() => handleQuickUserDelta(u, -10)}
-                      className="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/50 text-[11px] font-mono font-bold cursor-pointer disabled:opacity-50"
-                      title="Earning ₹10 kam karein"
-                    >
-                      -₹10
-                    </button>
-                    <button
-                      type="button"
-                      disabled={adjustingUserId === u.id}
-                      onClick={() => handleQuickUserDelta(u, 10)}
-                      className="px-2 py-1 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/50 text-[11px] font-mono font-bold cursor-pointer disabled:opacity-50"
-                      title="Earning ₹10 badhayein"
-                    >
-                      +₹10
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMonetizeUser(u)}
-                    className="flex-1 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Sliders className="w-3.5 h-3.5" />
-                    <span>Earning +/- &amp; 10k Rate</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const currentVal = u.monetization?.isEnabled !== false;
-                      const nextVal = !currentVal;
-                      const res = await api.updateMonetizationControl(u.id, {
-                        isEnabled: nextVal,
-                        monetizationStatus: nextVal ? 'active' : 'disabled'
-                      });
-                      if (res.success && res.data) {
-                        setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
-                        showToast('success', 'Monetization Updated', `${u.name} Monetization is now ${nextVal ? 'ON (Active)' : 'OFF (Disabled)'}`);
-                      }
-                    }}
-                    className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border ${
-                      u.monetization?.isEnabled !== false
-                        ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50'
-                        : 'bg-slate-900 text-slate-400 border-slate-800'
-                    }`}
-                  >
-                    {u.monetization?.isEnabled !== false ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="hidden md:block overflow-x-auto">
+        <div className="overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-300">
             <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] font-bold tracking-wider border-b border-slate-800">
               <tr>
@@ -1078,7 +952,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                 <th className="p-3.5">Email</th>
                 <th className="p-3.5">Role</th>
                 <th className="p-3.5">Media Assets</th>
-                <th className="p-3.5">Earnings / 10k Rate</th>
+                <th className="p-3.5">Earnings / Wallet</th>
                 <th className="p-3.5">Monetize Status</th>
                 <th className="p-3.5">Blue Tick</th>
                 <th className="p-3.5">Joined Date</th>
@@ -1086,8 +960,18 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
-              {users.map(u => {
-                const rate10k = u.monetization?.ratePer10kViews ?? Number(((u.monetization?.rpm ?? 10) * 10).toFixed(2));
+              {users
+                .filter(u => {
+                  if (userMonetizeFilter === 'all') return true;
+                  const status = u.monetization?.monetizationStatus;
+                  return Boolean(u.monetization?.isEnabled === true || status === 'active' || status === 'approved');
+                })
+                .map(u => {
+                const isUserMonetized = Boolean(
+                  u.monetization?.isEnabled === true ||
+                  u.monetization?.monetizationStatus === 'active' ||
+                  u.monetization?.monetizationStatus === 'approved'
+                );
                 return (
                 <tr key={u.id} className="hover:bg-slate-800/40 transition-colors">
                   <td className="p-3.5 font-bold text-white flex items-center gap-2.5">
@@ -1127,7 +1011,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                   </td>
                   <td className="p-3.5 font-bold text-white">{u.totalUploads} files</td>
                   <td className="p-3.5 text-[11px] font-mono text-slate-300">
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-0.5">
                       <span className="flex items-center gap-1 text-emerald-400 font-semibold">
                         <IndianRupee className="w-3 h-3" />
                         Wallet: ₹{(u.monetization?.walletBalance ?? 0).toFixed(2)}
@@ -1136,37 +1020,13 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                         <TrendingUp className="w-3 h-3" />
                         Total: ₹{(u.monetization?.totalEarnings ?? 0).toFixed(2)}
                       </span>
-                      <span className="text-[10px] text-cyan-300 font-bold">
-                        10k Views: ₹{Number(rate10k).toFixed(2)}
-                      </span>
-                      <div className="flex items-center gap-1 pt-0.5">
-                        <button
-                          type="button"
-                          disabled={adjustingUserId === u.id}
-                          onClick={() => handleQuickUserDelta(u, -10)}
-                          className="px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/50 text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                          title="Earning ₹10 kam karein"
-                        >
-                          -₹10
-                        </button>
-                        <button
-                          type="button"
-                          disabled={adjustingUserId === u.id}
-                          onClick={() => handleQuickUserDelta(u, 10)}
-                          className="px-1.5 py-0.5 rounded bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/50 text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                          title="Earning ₹10 badhayein"
-                        >
-                          +₹10
-                        </button>
-                      </div>
                     </div>
                   </td>
                   <td className="p-3.5">
                     <button
                       type="button"
                       onClick={async () => {
-                        const currentVal = u.monetization?.isEnabled !== false;
-                        const nextVal = !currentVal;
+                        const nextVal = !isUserMonetized;
                         try {
                           const res = await api.updateMonetizationControl(u.id, {
                             isEnabled: nextVal,
@@ -1183,14 +1043,14 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                         }
                       }}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border shrink-0 ${
-                        u.monetization?.isEnabled !== false
+                        isUserMonetized
                           ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 hover:bg-emerald-600/30'
                           : 'bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
                       }`}
                       title="Click to toggle Monetization on/off"
                     >
-                      <span className={`w-2 h-2 rounded-full ${u.monetization?.isEnabled !== false ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>
-                      <span>{u.monetization?.isEnabled !== false ? 'ACTIVE (ON)' : 'DISABLED (OFF)'}</span>
+                      <span className={`w-2 h-2 rounded-full ${isUserMonetized ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>
+                      <span>{isUserMonetized ? 'ACTIVE (ON)' : 'DISABLED (OFF)'}</span>
                     </button>
                   </td>
                   <td className="p-3.5">
@@ -1227,11 +1087,11 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                       <button
                         type="button"
                         onClick={() => setSelectedMonetizeUser(u)}
-                        className="p-1.5 px-2.5 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-                        title="Earning Kam/Jyada aur 10,000 Views Rate control kholein"
+                        className="p-1.5 px-2 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px]"
+                        title="Open monetization controls"
                       >
                         <Sliders className="w-3 h-3" />
-                        <span>Earning / 10k Rate</span>
+                        <span>Monetize</span>
                       </button>
 
                       <button
@@ -1415,9 +1275,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               userEmail={selectedMonetizeUser.email}
               userAvatar={(selectedMonetizeUser as any).avatarUrl}
               initialData={selectedMonetizeUser.monetization}
-              defaultShowAdjuster={true}
               onUpdate={(updated) => {
-                setSelectedMonetizeUser(prev => prev ? { ...prev, monetization: updated } : null);
                 setUsers(prev => prev.map(u => u.id === selectedMonetizeUser.id ? { ...u, monetization: updated } : u));
               }}
               canControl={true}

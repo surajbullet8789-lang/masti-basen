@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Comment, MediaFile } from '../types.js';
 import { api, formatDate } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.js';
@@ -95,10 +96,10 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
     }
   };
 
-  if (!isOpen || !media) return null;
+  if (!isOpen || !media || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/60 backdrop-blur-sm transition-opacity">
+  return createPortal(
+    <div className="fixed inset-0 z-[220] flex items-center justify-end bg-black/60 backdrop-blur-sm transition-opacity">
       <div 
         className="w-full max-w-md h-full bg-slate-900 border-l border-slate-800 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200"
         onClick={(e) => e.stopPropagation()}
@@ -245,6 +246,7 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

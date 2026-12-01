@@ -22,8 +22,7 @@ import {
   ShieldCheck,
   QrCode,
   FileText,
-  Trash2,
-  Plus
+  Trash2
 } from 'lucide-react';
 
 export const WithdrawalRequests: React.FC = () => {
@@ -36,17 +35,10 @@ export const WithdrawalRequests: React.FC = () => {
   // Modal state for approving
   const [approvingItem, setApprovingItem] = useState<(PayoutTransaction & { userName?: string }) | null>(null);
   const [txnRef, setTxnRef] = useState('');
-  const [approvalNote, setApprovalNote] = useState('');
   const [processingAction, setProcessingAction] = useState(false);
   
   // State for rejection
   const [rejectingItem, setRejectingItem] = useState<(PayoutTransaction & { userName?: string }) | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
-
-  // State for single or bulk deletion (in-app modal instead of window.confirm)
-  const [deletingItem, setDeletingItem] = useState<(PayoutTransaction & { userName?: string }) | null>(null);
-  const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
-  const [bulkDeleteLabel, setBulkDeleteLabel] = useState<string>('');
 
   // State for full detail modal
   const [selectedReceipt, setSelectedReceipt] = useState<(PayoutTransaction & { userName?: string; userEmail?: string; avatarUrl?: string }) | null>(null);
@@ -77,30 +69,24 @@ export const WithdrawalRequests: React.FC = () => {
     showToast('success', 'All Details Copied', 'Saara payment details copy ho gaya hai, direct banking / UPI app me paste karein.');
   };
 
-  const loadRequests = async (silent = false) => {
-    if (!silent) setLoading(true);
+  const loadRequests = async () => {
+    setLoading(true);
     try {
       const res = await api.getPayoutRequests();
       if (res.success && res.data) {
         setRequests(res.data);
-      } else if (!silent) {
+      } else {
         showToast('error', 'Failed to fetch', res.error || 'Unable to load withdrawal requests.');
       }
     } catch (err: any) {
-      if (!silent) {
-        showToast('error', 'Error', err.message || 'Something went wrong.');
-      }
+      showToast('error', 'Error', err.message || 'Something went wrong.');
     } finally {
-      if (!silent) setLoading(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
     loadRequests();
-    const interval = setInterval(() => {
-      loadRequests(true);
-    }, 10000);
-    return () => clearInterval(interval);
   }, []);
 
   const handleApprove = async () => {
@@ -108,13 +94,12 @@ export const WithdrawalRequests: React.FC = () => {
     setProcessingAction(true);
     try {
       const ref = txnRef.trim() || 'MB_REF_' + Math.floor(100000000 + Math.random() * 900000000);
-      const res = await api.updatePayoutStatus(approvingItem.id, 'completed', ref, approvalNote.trim() || undefined);
+      const res = await api.updatePayoutStatus(approvingItem.id, 'completed', ref);
       if (res.success && res.data) {
         setRequests(prev => prev.map(r => r.id === approvingItem.id ? { ...r, ...res.data } : r));
-        showToast('success', 'Approved & Message Sent', `₹${approvingItem.amount.toFixed(2)} payment approve ho gaya aur Masti Video App user ko turant message bhej diya gaya!`);
+        showToast('success', 'Request Approved', `Payout request for ₹${approvingItem.amount.toFixed(2)} approved successfully!`);
         setApprovingItem(null);
         setTxnRef('');
-        setApprovalNote('');
       } else {
         showToast('error', 'Approval Failed', res.error || 'Could not approve.');
       }
@@ -129,12 +114,11 @@ export const WithdrawalRequests: React.FC = () => {
     if (!rejectingItem) return;
     setProcessingAction(true);
     try {
-      const res = await api.updatePayoutStatus(rejectingItem.id, 'rejected', undefined, rejectReason.trim() || undefined);
+      const res = await api.updatePayoutStatus(rejectingItem.id, 'rejected');
       if (res.success && res.data) {
         setRequests(prev => prev.map(r => r.id === rejectingItem.id ? { ...r, ...res.data } : r));
-        showToast('success', 'Rejected & Message Sent', `₹${rejectingItem.amount.toFixed(2)} request reject ho gaya aur Masti Video App user ko turant reject message bhej diya gaya!`);
+        showToast('success', 'Request Rejected', `Payout request for ₹${rejectingItem.amount.toFixed(2)} has been rejected. Refund sent to creator's wallet.`);
         setRejectingItem(null);
-        setRejectReason('');
       } else {
         showToast('error', 'Rejection Failed', res.error || 'Could not reject.');
       }
@@ -145,68 +129,18 @@ export const WithdrawalRequests: React.FC = () => {
     }
   };
 
-  const confirmSingleDelete = async () => {
-    if (!deletingItem) return;
-    setProcessingAction(true);
+  const handleDeletePayout = async (id: string) => {
+    if (!window.confirm('Kya aap is withdrawal request ko delete karna chahte hain?')) return;
     try {
-      const res = await api.deletePayoutRequest(deletingItem.id);
+      const res = await api.deletePayoutRequest(id);
       if (res.success) {
-        setRequests(prev => prev.filter(r => r.id !== deletingItem.id));
-        setSelectedIds(prev => prev.filter(selectedId => selectedId !== deletingItem.id));
-        if (selectedReceipt?.id === deletingItem.id) {
-          setSelectedReceipt(null);
-        }
-        setDeletingItem(null);
+        setRequests(prev => prev.filter(r => r.id !== id));
         showToast('success', 'Deleted', 'Withdrawal request successfully delete ho gayi.');
       } else {
         showToast('error', 'Error', res.error || 'Could not delete.');
       }
     } catch (err: any) {
-      showToast('error', 'Error', err.message || 'Could not delete.');
-    } finally {
-      setProcessingAction(false);
-    }
-  };
-
-  const confirmBulkDelete = async () => {
-    if (!bulkDeleteIds || bulkDeleteIds.length === 0) return;
-    setProcessingAction(true);
-    try {
-      const res = await api.bulkDeletePayoutRequests(bulkDeleteIds);
-      if (res.success) {
-        const deletedSet = new Set(bulkDeleteIds);
-        setRequests(prev => prev.filter(r => !deletedSet.has(r.id)));
-        setSelectedIds(prev => prev.filter(id => !deletedSet.has(id)));
-        if (selectedReceipt && deletedSet.has(selectedReceipt.id)) {
-          setSelectedReceipt(null);
-        }
-        setBulkDeleteIds(null);
-        setBulkDeleteLabel('');
-        showToast('success', 'Deleted', `${res.deletedCount ?? bulkDeleteIds.length} withdrawal request(s) successfully delete ho gayi.`);
-      } else {
-        showToast('error', 'Error', res.error || 'Could not delete selected requests.');
-      }
-    } catch (err: any) {
-      showToast('error', 'Error', err.message || 'Could not delete selected requests.');
-    } finally {
-      setProcessingAction(false);
-    }
-  };
-
-  const handleAddExample = async () => {
-    setProcessingAction(true);
-    try {
-      const res = await api.createExamplePayoutRequest();
-      if (res.success && res.data) {
-        setRequests(prev => [res.data, ...prev]);
-        showToast('success', 'Example Added', `Example ID (${res.data.userId}) successfully add ho gayi.`);
-      } else {
-        showToast('error', 'Error', res.error || 'Could not add example request.');
-      }
-    } catch (err: any) {
-      showToast('error', 'Error', err.message || 'Could not add example request.');
-    } finally {
-      setProcessingAction(false);
+      showToast('error', 'Error', err.message);
     }
   };
 
@@ -287,26 +221,15 @@ export const WithdrawalRequests: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
-            <button
-              type="button"
-              onClick={handleAddExample}
-              disabled={processingAction}
-              className="px-3.5 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600 border border-violet-500/40 text-violet-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Example ID</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => loadRequests(false)}
-              disabled={loading}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-indigo-400 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh Requests</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadRequests}
+            disabled={loading}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer self-start sm:self-auto shrink-0 shadow-sm active:scale-95"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-indigo-400 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh Requests</span>
+          </button>
         </div>
 
         {/* Stats Grid */}
@@ -392,33 +315,16 @@ export const WithdrawalRequests: React.FC = () => {
           })}
         </div>
 
-        {/* Search & Clear Paid */}
-        <div className="flex flex-wrap items-center gap-2 md:max-w-md w-full justify-end">
-          {requests.some(r => r.status === 'completed') && (
-            <button
-              type="button"
-              onClick={() => {
-                const paidIds = requests.filter(r => r.status === 'completed').map(r => r.id);
-                setBulkDeleteIds(paidIds);
-                setBulkDeleteLabel(`sabhi ${paidIds.length} Approved (Paid)`);
-              }}
-              className="px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900 border border-rose-800/60 text-rose-300 hover:text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
-              title="Delete all Approved (Paid) requests"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Paid ({requests.filter(r => r.status === 'completed').length})</span>
-            </button>
-          )}
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search Name, A/C No, IFSC, UPI ID, Bank..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500 transition-all font-mono"
-            />
-          </div>
+        {/* Search */}
+        <div className="relative md:max-w-sm w-full">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Name, A/C No, IFSC, UPI ID, Bank..."
+            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500 transition-all font-mono"
+          />
         </div>
       </div>
 
@@ -432,93 +338,22 @@ export const WithdrawalRequests: React.FC = () => {
               <p className="text-xs text-slate-400 leading-relaxed">
                 Masti Video App par jab koi user Bank ya UPI se withdraw karega, to unka Amount, Naam, Account Number, Bank Name, IFSC aur UPI yahan aa jayega.
               </p>
-              <button
-                type="button"
-                onClick={handleAddExample}
-                disabled={processingAction}
-                className="mt-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-md shadow-violet-600/20"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{processingAction ? 'Adding...' : 'Add Example ID'}</span>
-              </button>
             </div>
           </div>
         ) : (
           <>
-            {selectedIds.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-violet-500/40 px-4 sm:px-5 py-3 m-3 lg:m-4 rounded-2xl shadow-lg">
-                <span className="text-xs font-bold text-violet-300">
-                  {selectedIds.length} request(s) selected
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIds([])}
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs cursor-pointer transition-all"
-                  >
-                    Clear
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBulkDeleteIds(selectedIds);
-                      setBulkDeleteLabel(`select kiye gaye ${selectedIds.length}`);
-                    }}
-                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg shadow-rose-600/20 transition-all"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Selected ({selectedIds.length})</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Mobile Select All Header */}
-            <div className="lg:hidden flex items-center justify-between px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 text-xs">
-              <label className="flex items-center gap-2.5 font-bold text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={filteredRequests.length > 0 && filteredRequests.every(r => selectedIds.includes(r.id))}
-                  onChange={(e) => {
-                    if (e.target.checked) {
-                      setSelectedIds(filteredRequests.map(r => r.id));
-                    } else {
-                      setSelectedIds([]);
-                    }
-                  }}
-                  className="w-4 h-4 rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer"
-                />
-                <span>Select All ({filteredRequests.length})</span>
-              </label>
-              <span className="text-[10px] text-slate-400">UID par click karke bhi delete karein</span>
-            </div>
-
             {/* Mobile View: High-Density Card with Labeled Fields */}
             <div className="lg:hidden divide-y divide-slate-800/80">
               {filteredRequests.map(r => {
                 const isBank = r.method === 'bank_transfer' || r.method === 'bank';
                 const holderName = r.accountHolderName || r.userName || 'Masti Creator';
                 const bankName = r.bankName || (isBank ? 'Bank Transfer' : undefined);
-                const isSelected = selectedIds.includes(r.id);
 
                 return (
-                  <div key={r.id} className={`p-4 space-y-3 text-xs transition-colors ${isSelected ? 'bg-violet-950/20' : 'bg-slate-950'}`}>
-                    {/* Top Row: Checkbox + User + Amount */}
+                  <div key={r.id} className="p-4 space-y-3 text-xs bg-slate-950">
+                    {/* Top Row: User + Amount */}
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedIds(prev => (prev.includes(r.id) ? prev : [...prev, r.id]));
-                            } else {
-                              setSelectedIds(prev => prev.filter(id => id !== r.id));
-                            }
-                          }}
-                          aria-label={`Select ${holderName}`}
-                          className="w-4 h-4 rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0"
-                        />
+                      <div className="flex items-center gap-3 min-w-0">
                         <div className="relative w-10 h-10 rounded-2xl border-2 border-violet-500/40 overflow-hidden bg-slate-900 shrink-0">
                           {r.avatarUrl ? (
                             <img
@@ -539,15 +374,9 @@ export const WithdrawalRequests: React.FC = () => {
                           <div className="font-extrabold text-white text-sm truncate flex items-center gap-1.5">
                             <span>{holderName}</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingItem(r)}
-                            title="User ID par click karke is withdrawal request ko delete karein"
-                            className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-500/10 hover:bg-rose-600/20 border border-violet-500/25 hover:border-rose-500/40 text-[10px] text-violet-300 hover:text-rose-300 font-mono font-bold truncate max-w-full cursor-pointer transition-colors"
-                          >
-                            <span className="truncate">UID: {r.userId}</span>
-                            <Trash2 className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                          </button>
+                          <div className="text-[10px] text-violet-400 font-mono font-bold truncate">
+                            UID: {r.userId}
+                          </div>
                           {r.userEmail && (
                             <div className="text-[10px] text-slate-500 truncate">
                               {r.userEmail}
@@ -668,7 +497,7 @@ export const WithdrawalRequests: React.FC = () => {
                     </div>
 
                     {/* Action Bar */}
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => copyAllDetails(r)}
@@ -689,7 +518,7 @@ export const WithdrawalRequests: React.FC = () => {
                         <span>Details</span>
                       </button>
 
-                      {r.status === 'pending' ? (
+                      {r.status === 'pending' && (
                         <>
                           <button
                             type="button"
@@ -710,31 +539,41 @@ export const WithdrawalRequests: React.FC = () => {
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingItem(r)}
-                            className="p-1.5 px-2.5 rounded-xl bg-rose-950/50 hover:bg-rose-900 border border-rose-800/60 text-rose-300 hover:text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
-                            title="Delete Request"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setDeletingItem(r)}
-                          className="ml-auto px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-                          title="Delete Request"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
                       )}
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            {selectedIds.length > 0 && (
+              <div className="flex items-center justify-between bg-slate-900 border border-violet-500/30 px-5 py-3 rounded-2xl mb-4">
+                <span className="text-xs font-bold text-violet-300">
+                  {selectedIds.length} request(s) selected
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!window.confirm(`Kya aap select kiye gaye ${selectedIds.length} withdrawal requests ko delete karna chahte hain?`)) return;
+                    try {
+                      for (const id of selectedIds) {
+                        await api.deletePayoutRequest(id);
+                      }
+                      setRequests(prev => prev.filter(r => !selectedIds.includes(r.id)));
+                      setSelectedIds([]);
+                      showToast('success', 'Bulk Deleted', 'Selected withdrawal requests successfully delete ho gayi.');
+                    } catch (err: any) {
+                      showToast('error', 'Error', err.message);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-lg shadow-rose-600/20 transition-all"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Selected ({selectedIds.length})</span>
+                </button>
+              </div>
+            )}
 
             {/* Desktop Full Table */}
             <div className="hidden lg:block overflow-x-auto">
@@ -744,7 +583,7 @@ export const WithdrawalRequests: React.FC = () => {
                     <th className="p-4 w-10 text-center">
                       <input
                         type="checkbox"
-                        checked={filteredRequests.length > 0 && filteredRequests.every(r => selectedIds.includes(r.id))}
+                        checked={filteredRequests.length > 0 && selectedIds.length === filteredRequests.length}
                         onChange={(e) => {
                           if (e.target.checked) {
                             setSelectedIds(filteredRequests.map(r => r.id));
@@ -811,15 +650,9 @@ export const WithdrawalRequests: React.FC = () => {
                               <span className="font-extrabold text-white text-xs sm:text-sm">
                                 {holderName}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => setDeletingItem(r)}
-                                title="User ID par click karke is withdrawal request ko delete karein"
-                                className="inline-flex items-center gap-1 w-fit px-1.5 py-0.5 rounded-md bg-violet-500/10 hover:bg-rose-600/20 border border-violet-500/25 hover:border-rose-500/40 text-[10px] text-violet-300 hover:text-rose-300 font-mono font-bold cursor-pointer transition-colors"
-                              >
-                                <span>UID: {r.userId}</span>
-                                <Trash2 className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                              </button>
+                              <span className="text-[10px] text-violet-400 font-mono font-bold">
+                                UID: {r.userId}
+                              </span>
                               {r.userEmail && (
                                 <span className="text-[10px] text-slate-500 truncate max-w-[140px]">
                                   {r.userEmail}
@@ -968,10 +801,18 @@ export const WithdrawalRequests: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setSelectedReceipt(r)}
-                              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 cursor-pointer"
+                              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800"
                               title="Full Receipt"
                             >
                               <FileText className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePayout(r.id)}
+                              className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/80 text-rose-400 hover:text-white border border-rose-900/50"
+                              title="Delete Request"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
 
                             {r.status === 'pending' ? (
@@ -997,25 +838,9 @@ export const WithdrawalRequests: React.FC = () => {
                                   <X className="w-3.5 h-3.5" />
                                   <span>REJECT</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeletingItem(r)}
-                                  className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/80 text-rose-400 hover:text-white border border-rose-900/50 cursor-pointer"
-                                  title="Delete Request"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
                               </>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setDeletingItem(r)}
-                                className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer"
-                                title="Delete Request"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Delete</span>
-                              </button>
+                              <span className="text-[10px] font-bold text-slate-500 px-2">Processed</span>
                             )}
                           </div>
                         </td>
@@ -1112,27 +937,10 @@ export const WithdrawalRequests: React.FC = () => {
               <span className="text-[10px] text-slate-500 block">Khali chhodne par automatic system reference number create ho jayega.</span>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-300 block">Extra Note for User (Optional)</label>
-              <input
-                type="text"
-                value={approvalNote}
-                onChange={(e) => setApprovalNote(e.target.value)}
-                placeholder="e.g. Aapke account mein payment transfer kar diya gaya hai"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 transition-all"
-              />
-              <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/20 text-[11px] text-emerald-300">
-                Masti Video App user ko turant <strong>₹{approvingItem.amount.toFixed(2)}</strong> payment approval ka message + notification jayega.
-              </div>
-            </div>
-
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => {
-                  setApprovingItem(null);
-                  setApprovalNote('');
-                }}
+                onClick={() => setApprovingItem(null)}
                 disabled={processingAction}
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 cursor-pointer"
               >
@@ -1144,7 +952,7 @@ export const WithdrawalRequests: React.FC = () => {
                 disabled={processingAction}
                 className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-slate-950 cursor-pointer flex items-center gap-1.5 active:scale-95 transition-all shadow-lg shadow-emerald-600/20"
               >
-                {processingAction ? 'Processing...' : `Confirm & Send ₹${approvingItem.amount.toFixed(2)} Paid Msg`}
+                {processingAction ? 'Processing...' : 'Confirm & Mark Paid'}
               </button>
             </div>
           </div>
@@ -1162,34 +970,20 @@ export const WithdrawalRequests: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-extrabold text-white text-base">Reject Withdrawal Request?</h3>
-                <p className="text-xs text-slate-400">User ko turant reject ka message Masti Video App par jayega.</p>
+                <p className="text-xs text-slate-400">Paisa user ke wallet balance me automatic refund ho jayega.</p>
               </div>
             </div>
 
             <div className="p-4 rounded-2xl bg-slate-950 border border-rose-500/20 space-y-2 text-xs">
               <p className="text-slate-300 leading-relaxed">
-                <strong>{rejectingItem.accountHolderName || rejectingItem.userName}</strong> ki <strong>₹{rejectingItem.amount.toFixed(2)}</strong> withdrawal request reject ho jayegi{rejectingItem.deductedFromWallet !== false ? ' aur rashi wallet mein refund kar di jayegi' : ''}.
+                Is request ko reject karne par <strong>₹{rejectingItem.amount.toFixed(2)}</strong> ki rashi <strong>{rejectingItem.accountHolderName || rejectingItem.userName}</strong> ke wallet me turant refund kar di jayegi.
               </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-300 block">Rejection Message / Reason (User ko dikhega)</label>
-              <input
-                type="text"
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="e.g. Galat UPI ID / Bank details match nahi hui"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-rose-500 transition-all"
-              />
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => {
-                  setRejectingItem(null);
-                  setRejectReason('');
-                }}
+                onClick={() => setRejectingItem(null)}
                 disabled={processingAction}
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 cursor-pointer"
               >
@@ -1201,7 +995,7 @@ export const WithdrawalRequests: React.FC = () => {
                 disabled={processingAction}
                 className="px-5 py-2.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1.5 active:scale-95 transition-all"
               >
-                {processingAction ? 'Processing...' : 'Yes, Reject & Send Message'}
+                {processingAction ? 'Processing...' : 'Yes, Reject & Refund to Wallet'}
               </button>
             </div>
           </div>
@@ -1285,138 +1079,24 @@ export const WithdrawalRequests: React.FC = () => {
                   <span className="text-slate-400">Current Status:</span>
                   <span className="font-extrabold uppercase text-white">{selectedReceipt.status}</span>
                 </div>
-                {selectedReceipt.adminMessage && (
-                  <div className="pt-2 border-t border-slate-800/80 space-y-1">
-                    <span className="text-slate-400 block">Sent User Message:</span>
-                    <p className="text-[11px] text-emerald-300 bg-slate-900 p-2.5 rounded-xl border border-slate-800 leading-relaxed">
-                      {selectedReceipt.adminMessage}
-                    </p>
-                  </div>
-                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
                 onClick={() => copyAllDetails(selectedReceipt)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5"
               >
                 <Copy className="w-3.5 h-3.5 text-indigo-400" />
                 <span>Copy Full Details</span>
               </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDeletingItem(selectedReceipt)}
-                  className="px-4 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedReceipt(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* SINGLE DELETE CONFIRMATION MODAL */}
-      {deletingItem && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center gap-3 text-rose-400">
-              <div className="w-10 h-10 rounded-xl bg-rose-500/10 flex items-center justify-center border border-rose-500/20 shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-white text-base">Delete Withdrawal Request?</h3>
-                <p className="text-xs text-slate-400">Yeh record permanently delete ho jayega.</p>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-slate-950 border border-rose-500/20 space-y-1.5 text-xs">
-              <div className="flex items-center justify-between text-slate-300">
-                <span>Creator:</span>
-                <span className="font-bold text-white">{deletingItem.accountHolderName || deletingItem.userName || 'Creator'}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-300">
-                <span>Amount:</span>
-                <span className="font-black text-emerald-400">₹{deletingItem.amount.toFixed(2)}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-300">
-                <span>Status:</span>
-                <span className="font-bold uppercase text-slate-200">
-                  {deletingItem.status === 'completed' ? 'Approved (Paid)' : deletingItem.status}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setDeletingItem(null)}
-                disabled={processingAction}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 cursor-pointer"
+                onClick={() => setSelectedReceipt(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={confirmSingleDelete}
-                disabled={processingAction}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1.5 active:scale-95 transition-all"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{processingAction ? 'Deleting...' : 'Yes, Delete'}</span>
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* BULK DELETE CONFIRMATION MODAL */}
-      {bulkDeleteIds && bulkDeleteIds.length > 0 && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center gap-3 text-rose-400">
-              <div className="w-10 h-10 rounded-xl bg-rose-500/10 flex items-center justify-center border border-rose-500/20 shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-white text-base">Delete Multiple Requests?</h3>
-                <p className="text-xs text-slate-400">Kya aap {bulkDeleteLabel} withdrawal requests ko delete karna chahte hain?</p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkDeleteIds(null);
-                  setBulkDeleteLabel('');
-                }}
-                disabled={processingAction}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={confirmBulkDelete}
-                disabled={processingAction}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1.5 active:scale-95 transition-all"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{processingAction ? 'Deleting...' : `Delete ${bulkDeleteIds.length} Request(s)`}</span>
+                Close
               </button>
             </div>
           </div>
