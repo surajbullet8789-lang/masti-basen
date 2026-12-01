@@ -1,6 +1,8 @@
 // @ts-nocheck
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { api, formatBytes, formatDate } from '../services/api.js';
+import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';
 import {
   Shield,
@@ -17,28 +19,79 @@ import {
   XCircle,
   X,
   Sparkles,
-  TrendingUp
+  TrendingUp,
+  Plus,
+  Camera
 } from 'lucide-react';
 import { UserMonetizationCard } from './UserMonetizationCard.js';
-import { MonetizationData, PromotionRequest } from '../types.js';
+import { CustomAdMobUnit, MonetizationData, PromotionRequest } from '../types.js';
+
+const resizeAvatarFile = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 320;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => reject(new Error('Image load nahi ho saki.'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('File read nahi ho saki.'));
+    reader.readAsDataURL(file);
+  });
 
 interface AdminUserItem {
   id: string;
   name: string;
+  username?: string;
   email: string;
   role: 'admin' | 'user';
+  avatarUrl?: string;
+  bio?: string;
   createdAt: string;
   totalUploads: number;
   isVerified?: boolean;
   monetization?: MonetizationData;
 }
 
-export const AdminConsole: React.FC = () => {
+export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ onNavigateToPayouts }) => {
+  const { user: authUser, updateSessionUser } = useAuth();
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [promotionRequests, setPromotionRequests] = useState<PromotionRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<any>(null);
+  const [payoutsSummary, setPayoutsSummary] = useState<{ pendingCount: number; pendingAmount: number; totalCount: number }>({
+    pendingCount: 0,
+    pendingAmount: 0,
+    totalCount: 0
+  });
   const [selectedMonetizeUser, setSelectedMonetizeUser] = useState<AdminUserItem | null>(null);
+
+  // Admin Profile (User ID & DP) Editor State
+  const [adminTargetId, setAdminTargetId] = useState<string>('');
+  const [adminUserId, setAdminUserId] = useState<string>('');
+  const [adminName, setAdminName] = useState<string>('');
+  const [adminUsername, setAdminUsername] = useState<string>('');
+  const [adminAvatarUrl, setAdminAvatarUrl] = useState<string>('');
+  const [adminBio, setAdminBio] = useState<string>('');
+  const [savingAdminProfile, setSavingAdminProfile] = useState(false);
+  const adminAvatarInputRef = useRef<HTMLInputElement | null>(null);
+  const PRESET_AD_FREQUENCIES = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];
+
   const [admobConfig, setAdmobConfig] = useState<any>({
     isAdMobEnabled: true,
     isMonetizationEnabled: true,
@@ -47,29 +100,84 @@ export const AdminConsole: React.FC = () => {
     interstitialAdUnitId: 'ca-app-pub-3940256099942544/1033173712',
     rewardedAdUnitId: 'ca-app-pub-3940256099942544/5224354917',
     nativeAdUnitId: 'ca-app-pub-3940256099942544/2247696110',
+    appOpenAdUnitId: 'ca-app-pub-3940256099942544/9257395921',
+    customAdUnits: [] as CustomAdMobUnit[],
     adFrequency: 4,
+    reelsAdFrequency: 4,
+    earningRatePer10kViews: 100,
+    earningRatePer1000Views: 10,
     testMode: true
   });
+  const [useCustomFrequency, setUseCustomFrequency] = useState(false);
+  const [newUnitName, setNewUnitName] = useState('');
+  const [newUnitType, setNewUnitType] = useState<CustomAdMobUnit['adType']>('banner');
+  const [newUnitId, setNewUnitId] = useState('');
   const [savingAdmob, setSavingAdmob] = useState(false);
+  const [hasUnsavedAdmob, setHasUnsavedAdmob] = useState(false);
+  const [lastSavedAdmobAt, setLastSavedAdmobAt] = useState<string | null>(null);
+  const [adjustingUserId, setAdjustingUserId] = useState<string | null>(null);
   const { showToast } = useToast();
+
+  const normalizeLoadedAdmob = (raw: any) => {
+    const freq = Math.max(1, Math.floor(Number(raw?.adFrequency ?? raw?.reelsAdFrequency ?? 4) || 4));
+    const rate10k = raw?.earningRatePer10kViews !== undefined
+      ? Math.max(0, Number(raw.earningRatePer10kViews))
+      : (raw?.earningRatePer1000Views !== undefined
+          ? Math.max(0, Number((Number(raw.earningRatePer1000Views) * 10).toFixed(2)))
+          : 100);
+    return {
+      ...raw,
+      adFrequency: freq,
+      reelsAdFrequency: freq,
+      earningRatePer10kViews: rate10k,
+      earningRatePer1000Views: Number((rate10k / 10).toFixed(4)),
+      appOpenAdUnitId: raw?.appOpenAdUnitId ?? '',
+      customAdUnits: Array.isArray(raw?.customAdUnits) ? raw.customAdUnits : [],
+    };
+  };
 
   const loadAdminData = async () => {
     setLoading(true);
     try {
-      const [res, promRes, admobRes] = await Promise.all([
+      const [res, promRes, admobRes, payoutRes] = await Promise.all([
         api.getAdminOverview(),
         api.getPromotionRequests(),
-        api.getAdMobConfig()
+        api.getAdMobConfig(),
+        api.getPayoutRequests().catch(() => ({ success: false, data: [] }))
       ]);
       if (res.success && res.data) {
-        setUsers(res.data.users || []);
+        const loadedUsers: AdminUserItem[] = res.data.users || [];
+        setUsers(loadedUsers);
         setStats(res.data.stats || null);
+        const adminRec =
+          loadedUsers.find(u => authUser?.id && u.id === authUser.id) ||
+          loadedUsers.find(u => u.role === 'admin') ||
+          authUser;
+        if (adminRec) {
+          setAdminTargetId(adminRec.id || '');
+          setAdminUserId(adminRec.id || '');
+          setAdminName(adminRec.name || '');
+          setAdminUsername((adminRec as any).username || '');
+          setAdminAvatarUrl((adminRec as any).avatarUrl || '');
+          setAdminBio((adminRec as any).bio || '');
+        }
       }
       if (promRes.success && promRes.data) {
         setPromotionRequests(promRes.data || []);
       }
+      if (payoutRes && payoutRes.success && Array.isArray(payoutRes.data)) {
+        const pending = payoutRes.data.filter((p: any) => p.status === 'pending');
+        setPayoutsSummary({
+          pendingCount: pending.length,
+          pendingAmount: pending.reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0),
+          totalCount: payoutRes.data.length
+        });
+      }
       if (admobRes && (admobRes.success || admobRes.data)) {
-        setAdmobConfig(admobRes.data || admobRes);
+        const loaded = normalizeLoadedAdmob(admobRes.data || admobRes);
+        setAdmobConfig(loaded);
+        setUseCustomFrequency(!PRESET_AD_FREQUENCIES.includes(loaded.adFrequency));
+        setHasUnsavedAdmob(false);
       }
     } catch (err) {
       console.error('Failed to load admin data:', err);
@@ -77,20 +185,181 @@ export const AdminConsole: React.FC = () => {
     setLoading(false);
   };
 
-  const handleSaveAdmob = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const saveAdmobConfigPayload = async (
+    payload: any,
+    title = 'AdMob & Monetization Saved',
+    message = 'AdMob units aur ad frequency save ho gayi hai!'
+  ) => {
     setSavingAdmob(true);
     try {
-      const res = await api.updateAdMobConfig(admobConfig);
+      const freq = Math.max(1, Math.min(100, Math.floor(Number(payload?.adFrequency ?? payload?.reelsAdFrequency ?? 4) || 4)));
+      const units: CustomAdMobUnit[] = Array.isArray(payload?.customAdUnits) ? payload.customAdUnits : [];
+      const firstEnabled = (t: CustomAdMobUnit['adType']) =>
+        units.find((u) => u.adType === t && u.enabled)?.unitId || '';
+      const rate10k = Math.max(0, Number(payload?.earningRatePer10kViews ?? 100) || 0);
+      const res = await api.updateAdMobConfig({
+        ...payload,
+        bannerAdUnitId: firstEnabled('banner'),
+        interstitialAdUnitId: firstEnabled('interstitial'),
+        rewardedAdUnitId: firstEnabled('rewarded'),
+        nativeAdUnitId: firstEnabled('native'),
+        appOpenAdUnitId: firstEnabled('app_open'),
+        customAdUnits: units,
+        adFrequency: freq,
+        reelsAdFrequency: freq,
+        earningRatePer10kViews: rate10k,
+        earningRatePer1000Views: Number((rate10k / 10).toFixed(4)),
+      });
       if (res.success) {
-        showToast('success', 'AdMob & Monetization Updated', 'Settings synced live to Masti Video App!');
+        const saved = normalizeLoadedAdmob(res.data || { ...payload, adFrequency: freq, reelsAdFrequency: freq, earningRatePer10kViews: rate10k });
+        setAdmobConfig(saved);
+        setUseCustomFrequency(!PRESET_AD_FREQUENCIES.includes(saved.adFrequency));
+        setHasUnsavedAdmob(false);
+        setLastSavedAdmobAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        showToast('success', title, message);
+        return true;
       } else {
         showToast('error', 'Update Failed', res.error || 'Failed to save AdMob configuration');
+        return false;
       }
     } catch (err: any) {
-      showToast('error', 'Error', err.message);
+      showToast('error', 'Error', err.message || 'Failed to save AdMob configuration');
+      return false;
     } finally {
       setSavingAdmob(false);
+    }
+  };
+
+  const handleQuickUserDelta = async (u: AdminUserItem, delta: number) => {
+    setAdjustingUserId(u.id);
+    try {
+      const res = await api.updateMonetizationControl(u.id, {
+        walletDelta: delta,
+        earningsDelta: delta
+      });
+      if (res.success && res.data) {
+        setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
+        showToast(
+          'success',
+          delta > 0 ? 'Earning Badhayi Gayi' : 'Earning Ghatayi Gayi',
+          `${u.name}: ${delta > 0 ? '+' : '-'}₹${Math.abs(delta)} • Wallet: ₹${Number(res.data.walletBalance || 0).toFixed(2)}`
+        );
+      } else {
+        showToast('error', 'Failed', res.error || 'Earning update nahi ho saki');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err.message || 'Earning update failed');
+    } finally {
+      setAdjustingUserId(null);
+    }
+  };
+
+  const handleSaveAdmob = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await saveAdmobConfigPayload(admobConfig);
+  };
+
+  const handleAddCustomUnit = async () => {
+    const trimmedId = newUnitId.trim();
+    if (!trimmedId) {
+      showToast('error', 'Ad Unit ID Required', 'Please enter a valid AdMob Unit ID (ca-app-pub-...)');
+      return;
+    }
+    const existingUnits: CustomAdMobUnit[] = Array.isArray(admobConfig.customAdUnits) ? admobConfig.customAdUnits : [];
+    const unitToAdd: CustomAdMobUnit = {
+      id: `unit_${Date.now()}`,
+      name: newUnitName.trim() || `${newUnitType.replace('_', ' ').toUpperCase()} Unit ${existingUnits.length + 1}`,
+      adType: newUnitType,
+      unitId: trimmedId,
+      enabled: true,
+    };
+    const nextConfig = {
+      ...admobConfig,
+      customAdUnits: [...existingUnits, unitToAdd],
+    };
+    setAdmobConfig(nextConfig);
+    const saved = await saveAdmobConfigPayload(
+      nextConfig,
+      'AdMob Unit Added & Saved',
+      `"${unitToAdd.name}" permanently save ho gaya hai.`
+    );
+    if (saved) {
+      setNewUnitName('');
+      setNewUnitId('');
+    }
+  };
+
+  const handleRemoveCustomUnit = async (unitId: string) => {
+    const existingUnits: CustomAdMobUnit[] = Array.isArray(admobConfig.customAdUnits) ? admobConfig.customAdUnits : [];
+    const nextConfig = {
+      ...admobConfig,
+      customAdUnits: existingUnits.filter((u) => u.id !== unitId),
+    };
+    setAdmobConfig(nextConfig);
+    await saveAdmobConfigPayload(nextConfig, 'AdMob Unit Removed', 'Updated AdMob units saved.');
+  };
+
+  const handleToggleCustomUnit = async (unitId: string) => {
+    const existingUnits: CustomAdMobUnit[] = Array.isArray(admobConfig.customAdUnits) ? admobConfig.customAdUnits : [];
+    const nextConfig = {
+      ...admobConfig,
+      customAdUnits: existingUnits.map((u) => (u.id === unitId ? { ...u, enabled: !u.enabled } : u)),
+    };
+    setAdmobConfig(nextConfig);
+    await saveAdmobConfigPayload(nextConfig, 'AdMob Unit Updated', 'Unit status saved.');
+  };
+
+  const handleSaveAdminIdentity = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const target = adminTargetId || authUser?.id;
+    if (!target) {
+      showToast('error', 'Admin Missing', 'Admin account load nahi hua hai.');
+      return;
+    }
+    if (!adminUserId.trim()) {
+      showToast('error', 'User ID Required', 'Admin User ID khali nahi reh sakta.');
+      return;
+    }
+    setSavingAdminProfile(true);
+    try {
+      const res = await api.updateUserIdentity(target, {
+        newUserId: adminUserId.trim(),
+        name: adminName.trim(),
+        username: adminUsername.trim(),
+        avatarUrl: adminAvatarUrl.trim(),
+        bio: adminBio.trim(),
+      });
+      if (res.success && res.user) {
+        const updated = res.user;
+        setAdminTargetId(updated.id);
+        setAdminUserId(updated.id);
+        setAdminName(updated.name || '');
+        setAdminUsername(updated.username || '');
+        setAdminAvatarUrl(updated.avatarUrl || '');
+        setAdminBio(updated.bio || '');
+        if (
+          authUser &&
+          (authUser.id === target ||
+            authUser.email?.toLowerCase() === updated.email?.toLowerCase() ||
+            authUser.role === 'admin')
+        ) {
+          updateSessionUser(updated, res.token);
+        }
+        setUsers(prev =>
+          prev.map(u =>
+            u.id === target || u.email?.toLowerCase() === updated.email?.toLowerCase()
+              ? { ...u, ...updated }
+              : u
+          )
+        );
+        showToast('success', 'Admin ID & DP Updated', 'MastiBase Admin User ID aur DP save ho gaya!');
+      } else {
+        showToast('error', 'Update Failed', res.error || 'Admin profile update nahi ho saka.');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err.message || 'Update failed');
+    } finally {
+      setSavingAdminProfile(false);
     }
   };
 
@@ -99,7 +368,7 @@ export const AdminConsole: React.FC = () => {
   }, []);
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-6 max-w-5xl mx-auto overflow-x-hidden">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -185,15 +454,198 @@ export const AdminConsole: React.FC = () => {
         </div>
       )}
 
-      {/* Google AdMob & Creator Monetization Master Control Panel */}
-      <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40 border border-indigo-500/30 shadow-xl space-y-5">
+      {/* Creator Withdrawal Requests Quick Access Banner */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-violet-950/70 via-slate-900 to-indigo-950/70 border border-violet-500/30 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 rounded-2xl bg-violet-600/20 text-violet-400 border border-violet-500/30 flex items-center justify-center shrink-0">
+            <IndianRupee className="w-6 h-6 stroke-[2.5]" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm sm:text-base font-bold text-white">
+                Creator Withdrawal Requests (Bank Details & UPI)
+              </h3>
+              {payoutsSummary.pendingCount > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
+                  {payoutsSummary.pendingCount} PENDING
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  ALL CLEARED
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Masti Video creators ke Bank Account Number, Bank Name, IFSC (FCI), Naam aur UPI ID ke sath live withdrawal requests.
+              {payoutsSummary.pendingAmount > 0 && (
+                <strong className="text-rose-400 ml-1">
+                  Pending: ₹{payoutsSummary.pendingAmount.toFixed(2)}
+                </strong>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onNavigateToPayouts) onNavigateToPayouts();
+            else window.location.hash = 'payouts';
+          }}
+          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-violet-600 hover:bg-violet-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-violet-600/30 transition-all shrink-0 cursor-pointer"
+        >
+          <span>Open Withdrawal Requests</span>
+          <span className="px-1.5 py-0.5 rounded-md bg-violet-800 text-[10px] font-mono font-black">
+            {payoutsSummary.pendingCount}
+          </span>
+        </button>
+      </div>
+
+      {/* Admin Profile (User ID & DP) Control Card */}
+      <form
+        onSubmit={handleSaveAdminIdentity}
+        className="p-4 sm:p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-purple-950/30 border border-purple-500/30 shadow-xl space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center">
+            <div className="relative shrink-0">
+              <div className="w-14 h-14 rounded-2xl overflow-hidden bg-slate-950 border-2 border-purple-500/50 flex items-center justify-center text-lg font-bold text-purple-300">
+                {adminAvatarUrl ? (
+                  <img
+                    src={adminAvatarUrl}
+                    alt={adminName || 'Admin DP'}
+                    className="w-full h-full object-cover"
+                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  />
+                ) : (
+                  <span>{(adminName || 'A').charAt(0).toUpperCase()}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => adminAvatarInputRef.current?.click()}
+                className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-purple-600 hover:bg-purple-500 text-white flex items-center justify-center shadow border border-slate-900"
+                title="Upload New DP Photo"
+              >
+                <Camera className="w-3 h-3" />
+              </button>
+              <input
+                ref={adminAvatarInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  try {
+                    const dataUrl = await resizeAvatarFile(file);
+                    setAdminAvatarUrl(dataUrl);
+                  } catch (err: any) {
+                    showToast('error', 'Image Error', err.message || 'Photo select nahi ho saki.');
+                  } finally {
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </div>
+
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-white">MastiBase Admin User ID &amp; DP</h3>
+              <p className="text-xs text-slate-400">
+                Yahan se aap Admin ka User ID, Name, Username, Bio aur DP photo change karke save kar sakte hain.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingAdminProfile}
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-purple-600/30 transition-all w-full sm:w-auto shrink-0 disabled:opacity-50"
+          >
+            {savingAdminProfile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>{savingAdminProfile ? 'Saving...' : 'Save Admin ID & DP'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin User ID</label>
+            <input
+              type="text"
+              value={adminUserId}
+              onChange={(e) => setAdminUserId(e.target.value)}
+              placeholder="usr_rajkali_owner"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-amber-300 focus:outline-none focus:border-purple-500"
+            />
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Display Name</label>
+            <input
+              type="text"
+              value={adminName}
+              onChange={(e) => setAdminName(e.target.value)}
+              placeholder="Raj Kali Kumar"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500"
+            />
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Username</label>
+            <input
+              type="text"
+              value={adminUsername}
+              onChange={(e) => setAdminUsername(e.target.value)}
+              placeholder="rajkalikumar"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-purple-500"
+            />
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">DP Photo URL (ya Photo Upload Karein)</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={adminAvatarUrl}
+                onChange={(e) => setAdminAvatarUrl(e.target.value)}
+                placeholder="https://... image link"
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-purple-500"
+              />
+              <button
+                type="button"
+                onClick={() => adminAvatarInputRef.current?.click()}
+                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold shrink-0"
+              >
+                Photo
+              </button>
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-4">
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Bio</label>
+            <input
+              type="text"
+              value={adminBio}
+              onChange={(e) => setAdminBio(e.target.value)}
+              placeholder="Masti Video Creator & Official Admin"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500"
+            />
+          </div>
+        </div>
+      </form>
+
+      {/* Google AdMob & Creator Monetization Master Control Panel */}
+      <form
+        onSubmit={handleSaveAdmob}
+        className="p-4 sm:p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40 border border-indigo-500/30 shadow-xl space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0">
               <Sliders className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-bold text-white">Google AdMob & Monetization Master Control</h3>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   admobConfig.isAdMobEnabled ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'
@@ -205,6 +657,15 @@ export const AdminConsole: React.FC = () => {
                 }`}>
                   {admobConfig.isMonetizationEnabled ? 'Monetization: ON' : 'Monetization: OFF'}
                 </span>
+                {hasUnsavedAdmob ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                    Unsaved Changes
+                  </span>
+                ) : lastSavedAdmobAt ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Saved ✓ {lastSavedAdmobAt}
+                  </span>
+                ) : null}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 Controls all ads, banner/interstitial units, and video view earnings directly in Masti Video Mobile App in real-time.
@@ -213,27 +674,31 @@ export const AdminConsole: React.FC = () => {
           </div>
 
           <button
-            type="button"
-            onClick={handleSaveAdmob}
+            type="submit"
             disabled={savingAdmob}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-emerald-600/30 transition-all self-start sm:self-auto disabled:opacity-50"
+            className="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-emerald-600/30 transition-all w-full sm:w-auto shrink-0 disabled:opacity-50"
           >
             {savingAdmob ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-            <span>{savingAdmob ? 'Syncing...' : 'Save & Sync Live'}</span>
+            <span>{savingAdmob ? 'Saving...' : 'Save & Sync Live'}</span>
           </button>
         </div>
 
         {/* Toggles Row */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2">
             <div>
               <span className="text-xs font-bold text-white block">AdMob Ads Engine</span>
               <span className="text-[10px] text-slate-400">Show Google Ads in Masti Video App</span>
             </div>
             <button
               type="button"
-              onClick={() => setAdmobConfig((prev: any) => ({ ...prev, isAdMobEnabled: !prev.isAdMobEnabled }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${
+              disabled={savingAdmob}
+              onClick={() => {
+                const next = { ...admobConfig, isAdMobEnabled: !admobConfig.isAdMobEnabled };
+                setAdmobConfig(next);
+                saveAdmobConfigPayload(next, 'AdMob Engine Updated', `AdMob Ads ${next.isAdMobEnabled ? 'ENABLED' : 'DISABLED'} & saved.`);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shrink-0 ${
                 admobConfig.isAdMobEnabled
                   ? 'bg-emerald-600 text-white border-emerald-500'
                   : 'bg-slate-900 text-slate-400 border-slate-800'
@@ -243,15 +708,20 @@ export const AdminConsole: React.FC = () => {
             </button>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2">
             <div>
               <span className="text-xs font-bold text-white block">Creator Monetization</span>
               <span className="text-[10px] text-slate-400">Track views & calculate RPM revenue</span>
             </div>
             <button
               type="button"
-              onClick={() => setAdmobConfig((prev: any) => ({ ...prev, isMonetizationEnabled: !prev.isMonetizationEnabled }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${
+              disabled={savingAdmob}
+              onClick={() => {
+                const next = { ...admobConfig, isMonetizationEnabled: !admobConfig.isMonetizationEnabled };
+                setAdmobConfig(next);
+                saveAdmobConfigPayload(next, 'Monetization Updated', `Creator Monetization ${next.isMonetizationEnabled ? 'ENABLED' : 'DISABLED'} & saved.`);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shrink-0 ${
                 admobConfig.isMonetizationEnabled
                   ? 'bg-purple-600 text-white border-purple-500'
                   : 'bg-slate-900 text-slate-400 border-slate-800'
@@ -261,15 +731,20 @@ export const AdminConsole: React.FC = () => {
             </button>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+          <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2">
             <div>
               <span className="text-xs font-bold text-white block">Test Ads Mode</span>
               <span className="text-[10px] text-slate-400">Use official Google Test Ad IDs</span>
             </div>
             <button
               type="button"
-              onClick={() => setAdmobConfig((prev: any) => ({ ...prev, testMode: !prev.testMode }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border ${
+              disabled={savingAdmob}
+              onClick={() => {
+                const next = { ...admobConfig, testMode: !admobConfig.testMode };
+                setAdmobConfig(next);
+                saveAdmobConfigPayload(next, 'Ad Mode Updated', `Switched to ${next.testMode ? 'TEST MODE' : 'PRODUCTION'} & saved.`);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shrink-0 ${
                 admobConfig.testMode
                   ? 'bg-amber-600 text-white border-amber-500'
                   : 'bg-slate-900 text-slate-400 border-slate-800'
@@ -280,85 +755,322 @@ export const AdminConsole: React.FC = () => {
           </div>
         </div>
 
-        {/* Inputs Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {/* Google AdMob App ID & Video Frequency */}
+        <div className="space-y-3">
           <div>
             <label className="text-[11px] font-semibold text-slate-300 block mb-1">Google AdMob App ID</label>
             <input
               type="text"
               value={admobConfig.appId || ''}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, appId: e.target.value }))}
+              onChange={(e) => {
+                setAdmobConfig((prev: any) => ({ ...prev, appId: e.target.value }));
+                setHasUnsavedAdmob(true);
+              }}
               placeholder="ca-app-pub-3940256099942544~3347511713"
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
             />
           </div>
 
-          <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Banner Ad Unit ID</label>
-            <input
-              type="text"
-              value={admobConfig.bannerAdUnitId || ''}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, bannerAdUnitId: e.target.value }))}
-              placeholder="ca-app-pub-3940256099942544/6300978111"
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
+          <div className="p-3.5 rounded-xl bg-slate-950/70 border border-indigo-500/25 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <label className="text-xs font-bold text-white block">
+                  Show Ad After Every N Videos (Kitne Video Ke Baad Ad Dikhana Hai)
+                </label>
+                <span className="text-[11px] text-slate-400">
+                  Abhi set hai: har <strong className="text-emerald-400">{admobConfig.adFrequency || 4}</strong> video ke baad ad dikhega.
+                </span>
+              </div>
 
-          <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Interstitial Ad Unit ID</label>
-            <input
-              type="text"
-              value={admobConfig.interstitialAdUnitId || ''}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, interstitialAdUnitId: e.target.value }))}
-              placeholder="ca-app-pub-3940256099942544/1033173712"
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:min-w-[260px]">
+                <select
+                  value={useCustomFrequency ? 'custom' : String(PRESET_AD_FREQUENCIES.includes(Number(admobConfig.adFrequency)) ? Number(admobConfig.adFrequency) : 'custom')}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'custom') {
+                      setUseCustomFrequency(true);
+                      setHasUnsavedAdmob(true);
+                    } else {
+                      const nextFreq = parseInt(val, 10) || 4;
+                      setUseCustomFrequency(false);
+                      const nextConfig = { ...admobConfig, adFrequency: nextFreq, reelsAdFrequency: nextFreq };
+                      setAdmobConfig(nextConfig);
+                      saveAdmobConfigPayload(
+                        nextConfig,
+                        'Ad Frequency Saved',
+                        `Har ${nextFreq} ${nextFreq === 1 ? 'video' : 'videos'} ke baad ad dikhega.`
+                      );
+                    }
+                  }}
+                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-white focus:outline-none focus:border-indigo-500"
+                >
+                  {PRESET_AD_FREQUENCIES.map((n) => (
+                    <option key={n} value={String(n)}>
+                      After Every {n} {n === 1 ? 'Video' : 'Videos'}{n === 4 ? ' (Default)' : ''}
+                    </option>
+                  ))}
+                  <option value="custom">Custom Number...</option>
+                </select>
 
-          <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Rewarded Ad Unit ID</label>
-            <input
-              type="text"
-              value={admobConfig.rewardedAdUnitId || ''}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, rewardedAdUnitId: e.target.value }))}
-              placeholder="ca-app-pub-3940256099942544/5224354917"
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-
-          <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Native Ad Unit ID</label>
-            <input
-              type="text"
-              value={admobConfig.nativeAdUnitId || ''}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, nativeAdUnitId: e.target.value }))}
-              placeholder="ca-app-pub-3940256099942544/2247696110"
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-            />
-          </div>
-
-          <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Reels Ad Frequency (Every N Reels)</label>
-            <input
-              type="number"
-              min="1"
-              max="20"
-              value={admobConfig.adFrequency ?? 4}
-              onChange={(e) => setAdmobConfig((prev: any) => ({ ...prev, adFrequency: parseInt(e.target.value, 10) || 4 }))}
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
-            />
+                {(useCustomFrequency || !PRESET_AD_FREQUENCIES.includes(Number(admobConfig.adFrequency))) && (
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={admobConfig.adFrequency ?? 4}
+                    onChange={(e) => {
+                      const raw = parseInt(e.target.value, 10);
+                      const nextFreq = Number.isFinite(raw) && raw >= 1 ? Math.min(100, raw) : 1;
+                      setAdmobConfig((prev: any) => ({ ...prev, adFrequency: nextFreq, reelsAdFrequency: nextFreq }));
+                      setHasUnsavedAdmob(true);
+                    }}
+                    placeholder="Enter videos count"
+                    className="w-full sm:w-28 px-3 py-2 bg-slate-900 border border-indigo-500/50 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-400"
+                  />
+                )}
+              </div>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Registered Users Table */}
-      <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-        <h3 className="text-base font-bold text-white flex items-center gap-2">
-          <Users className="w-5 h-5 text-indigo-400" />
-          Registered Users & Roles
-        </h3>
+        {/* Unified AdMob Ad Units Section */}
+        <div className="p-3.5 sm:p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-bold text-white">AdMob Ad Units (Jo Unit Add Karenge Wo Save Hoga)</h4>
+              <p className="text-[11px] text-slate-400">
+                Banner, Interstitial, Rewarded, Native, ya App Open unit ID daalkar Add &amp; Save karein.
+              </p>
+            </div>
+          </div>
 
-        <div className="overflow-x-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="text"
+              value={newUnitName}
+              onChange={(e) => setNewUnitName(e.target.value)}
+              placeholder="Unit Name (e.g. Home Banner)"
+              className="sm:col-span-3 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+            <select
+              value={newUnitType}
+              onChange={(e) => setNewUnitType(e.target.value as CustomAdMobUnit['adType'])}
+              className="sm:col-span-3 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="banner">Banner Ad</option>
+              <option value="interstitial">Interstitial Ad</option>
+              <option value="rewarded">Rewarded Ad</option>
+              <option value="native">Native Ad</option>
+              <option value="app_open">App Open Ad</option>
+            </select>
+            <input
+              type="text"
+              value={newUnitId}
+              onChange={(e) => setNewUnitId(e.target.value)}
+              placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/xxxxxxxxxx"
+              className="sm:col-span-4 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              type="button"
+              disabled={savingAdmob}
+              onClick={handleAddCustomUnit}
+              className="sm:col-span-2 flex items-center justify-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add & Save</span>
+            </button>
+          </div>
+
+          {Array.isArray(admobConfig.customAdUnits) && admobConfig.customAdUnits.length > 0 && (
+            <div className="space-y-2 pt-1">
+              {admobConfig.customAdUnits.map((unit: CustomAdMobUnit) => (
+                <div
+                  key={unit.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-white">{unit.name}</span>
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                        {unit.adType.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-400 break-all mt-0.5">{unit.unitId}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={savingAdmob}
+                      onClick={() => handleToggleCustomUnit(unit.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                        unit.enabled
+                          ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-950 text-slate-400 border-slate-800'
+                      }`}
+                    >
+                      {unit.enabled ? 'ACTIVE' : 'PAUSED'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAdmob}
+                      onClick={() => handleRemoveCustomUnit(unit.id)}
+                      className="p-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-800/40 transition-all"
+                      title="Delete AdMob unit"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Save Action for Mobile/Easy Reach */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-800">
+          <span className="text-[11px] text-slate-400">
+            {hasUnsavedAdmob
+              ? 'Changes pending — click Save to persist AdMob units and video frequency.'
+              : 'All AdMob units and video ad frequency settings are saved and live.'}
+          </span>
+          <button
+            type="submit"
+            disabled={savingAdmob}
+            className="flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-emerald-600/30 transition-all w-full sm:w-auto disabled:opacity-50"
+          >
+            {savingAdmob ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>{savingAdmob ? 'Saving Settings...' : 'Save AdMob Units & Frequency'}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Registered Users Table & Mobile Cards */}
+      <div className="p-4 sm:p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <Users className="w-5 h-5 text-indigo-400" />
+            <span>Registered Users &amp; Account Earnings Control</span>
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            Har user ki earning kam/jyada aur 10,000 views rate set karein
+          </span>
+        </div>
+
+        {/* Mobile Cards View */}
+        <div className="grid grid-cols-1 gap-3 md:hidden">
+          {users.map((u) => {
+            const rate10k = u.monetization?.ratePer10kViews ?? Number(((u.monetization?.rpm ?? 10) * 10).toFixed(2));
+            return (
+              <div key={u.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-xs text-indigo-400 overflow-hidden shrink-0">
+                      {u.avatarUrl ? (
+                        <img
+                          src={u.avatarUrl}
+                          alt={u.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                        />
+                      ) : (
+                        u.name.charAt(0).toUpperCase()
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white truncate">{u.name}</span>
+                        {u.isVerified && (
+                          <span className="w-3.5 h-3.5 rounded-full bg-blue-500 text-white flex items-center justify-center text-[9px] shrink-0">✓</span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono text-amber-400/90 block truncate">ID: {u.id}</span>
+                      <span className="text-[10px] font-mono text-slate-400 block truncate">{u.email}</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase shrink-0 ${
+                      u.role === 'admin'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                    }`}
+                  >
+                    {u.role}
+                  </span>
+                </div>
+
+                {/* Earnings & 10k Rate Summary + Quick +/- */}
+                <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-mono space-y-0.5">
+                    <div className="text-emerald-400 font-bold">
+                      Wallet: ₹{(u.monetization?.walletBalance ?? 0).toFixed(2)}
+                    </div>
+                    <div className="text-indigo-300">
+                      Total: ₹{(u.monetization?.totalEarnings ?? 0).toFixed(2)}
+                    </div>
+                    <div className="text-cyan-300 font-semibold">
+                      10k Views: ₹{Number(rate10k).toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={adjustingUserId === u.id}
+                      onClick={() => handleQuickUserDelta(u, -10)}
+                      className="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/50 text-[11px] font-mono font-bold cursor-pointer disabled:opacity-50"
+                      title="Earning ₹10 kam karein"
+                    >
+                      -₹10
+                    </button>
+                    <button
+                      type="button"
+                      disabled={adjustingUserId === u.id}
+                      onClick={() => handleQuickUserDelta(u, 10)}
+                      className="px-2 py-1 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/50 text-[11px] font-mono font-bold cursor-pointer disabled:opacity-50"
+                      title="Earning ₹10 badhayein"
+                    >
+                      +₹10
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonetizeUser(u)}
+                    className="flex-1 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    <span>Earning +/- &amp; 10k Rate</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const currentVal = u.monetization?.isEnabled !== false;
+                      const nextVal = !currentVal;
+                      const res = await api.updateMonetizationControl(u.id, {
+                        isEnabled: nextVal,
+                        monetizationStatus: nextVal ? 'active' : 'disabled'
+                      });
+                      if (res.success && res.data) {
+                        setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
+                        showToast('success', 'Monetization Updated', `${u.name} Monetization is now ${nextVal ? 'ON (Active)' : 'OFF (Disabled)'}`);
+                      }
+                    }}
+                    className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border ${
+                      u.monetization?.isEnabled !== false
+                        ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50'
+                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                    }`}
+                  >
+                    {u.monetization?.isEnabled !== false ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-300">
             <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] font-bold tracking-wider border-b border-slate-800">
               <tr>
@@ -366,7 +1078,7 @@ export const AdminConsole: React.FC = () => {
                 <th className="p-3.5">Email</th>
                 <th className="p-3.5">Role</th>
                 <th className="p-3.5">Media Assets</th>
-                <th className="p-3.5">Earnings / Wallet</th>
+                <th className="p-3.5">Earnings / 10k Rate</th>
                 <th className="p-3.5">Monetize Status</th>
                 <th className="p-3.5">Blue Tick</th>
                 <th className="p-3.5">Joined Date</th>
@@ -374,17 +1086,31 @@ export const AdminConsole: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
-              {users.map(u => (
+              {users.map(u => {
+                const rate10k = u.monetization?.ratePer10kViews ?? Number(((u.monetization?.rpm ?? 10) * 10).toFixed(2));
+                return (
                 <tr key={u.id} className="hover:bg-slate-800/40 transition-colors">
-                  <td className="p-3.5 font-bold text-white flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-xs text-indigo-400">
-                      {u.name.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span>{u.name}</span>
-                      {u.isVerified && (
-                        <span className="w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center text-[10px]" title="Verified Blue Tick">✓</span>
+                  <td className="p-3.5 font-bold text-white flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-xs text-indigo-400 overflow-hidden shrink-0">
+                      {u.avatarUrl ? (
+                        <img
+                          src={u.avatarUrl}
+                          alt={u.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                        />
+                      ) : (
+                        u.name.charAt(0).toUpperCase()
                       )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate">{u.name}</span>
+                        {u.isVerified && (
+                          <span className="w-4 h-4 rounded-full bg-blue-500 text-white flex items-center justify-center text-[10px] shrink-0" title="Verified Blue Tick">✓</span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono text-amber-400/90 block truncate">ID: {u.id}</span>
                     </div>
                   </td>
                   <td className="p-3.5 font-mono text-slate-400">{u.email}</td>
@@ -401,7 +1127,7 @@ export const AdminConsole: React.FC = () => {
                   </td>
                   <td className="p-3.5 font-bold text-white">{u.totalUploads} files</td>
                   <td className="p-3.5 text-[11px] font-mono text-slate-300">
-                    <div className="flex flex-col gap-0.5">
+                    <div className="flex flex-col gap-1">
                       <span className="flex items-center gap-1 text-emerald-400 font-semibold">
                         <IndianRupee className="w-3 h-3" />
                         Wallet: ₹{(u.monetization?.walletBalance ?? 0).toFixed(2)}
@@ -410,6 +1136,29 @@ export const AdminConsole: React.FC = () => {
                         <TrendingUp className="w-3 h-3" />
                         Total: ₹{(u.monetization?.totalEarnings ?? 0).toFixed(2)}
                       </span>
+                      <span className="text-[10px] text-cyan-300 font-bold">
+                        10k Views: ₹{Number(rate10k).toFixed(2)}
+                      </span>
+                      <div className="flex items-center gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={adjustingUserId === u.id}
+                          onClick={() => handleQuickUserDelta(u, -10)}
+                          className="px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-700/50 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                          title="Earning ₹10 kam karein"
+                        >
+                          -₹10
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adjustingUserId === u.id}
+                          onClick={() => handleQuickUserDelta(u, 10)}
+                          className="px-1.5 py-0.5 rounded bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/50 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                          title="Earning ₹10 badhayein"
+                        >
+                          +₹10
+                        </button>
+                      </div>
                     </div>
                   </td>
                   <td className="p-3.5">
@@ -478,11 +1227,11 @@ export const AdminConsole: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setSelectedMonetizeUser(u)}
-                        className="p-1.5 px-2 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px]"
-                        title="Open monetization controls"
+                        className="p-1.5 px-2.5 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                        title="Earning Kam/Jyada aur 10,000 Views Rate control kholein"
                       >
                         <Sliders className="w-3 h-3" />
-                        <span>Monetize</span>
+                        <span>Earning / 10k Rate</span>
                       </button>
 
                       <button
@@ -511,7 +1260,8 @@ export const AdminConsole: React.FC = () => {
                     </div>
                   </td>
                 </tr>
-              ))}
+              );
+              })}
             </tbody>
           </table>
         </div>
@@ -587,8 +1337,8 @@ export const AdminConsole: React.FC = () => {
       </div>
 
       {/* User Monetization Control Modal */}
-      {selectedMonetizeUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
+      {selectedMonetizeUser && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900 border border-emerald-500/30 p-3.5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -663,9 +1413,11 @@ export const AdminConsole: React.FC = () => {
               userId={selectedMonetizeUser.id}
               userName={selectedMonetizeUser.name}
               userEmail={selectedMonetizeUser.email}
-              userAvatar={selectedMonetizeUser.avatarUrl}
+              userAvatar={(selectedMonetizeUser as any).avatarUrl}
               initialData={selectedMonetizeUser.monetization}
+              defaultShowAdjuster={true}
               onUpdate={(updated) => {
+                setSelectedMonetizeUser(prev => prev ? { ...prev, monetization: updated } : null);
                 setUsers(prev => prev.map(u => u.id === selectedMonetizeUser.id ? { ...u, monetization: updated } : u));
               }}
               canControl={true}
@@ -681,7 +1433,8 @@ export const AdminConsole: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

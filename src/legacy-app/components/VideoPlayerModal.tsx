@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useRef, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { MediaFile, VideoQualityLevel } from '../types.js';
 import { useToast } from './Toast.js';
 import { formatBytes, formatDate, resolveMediaUrl, api } from '../services/api.js';
@@ -138,13 +139,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   // Follow / Unfollow & Creator state
   const [isFollowing, setIsFollowing] = useState(false);
-  const [followersCount, setFollowersCount] = useState(128);
+  const [followersCount, setFollowersCount] = useState(0);
   const [creatorProfile, setCreatorProfile] = useState<{
     id: string;
     name: string;
     username: string;
     avatarUrl: string;
     bio: string;
+    postsCount: number;
     followersCount: number;
     followingCount: number;
     isVerified?: boolean;
@@ -192,14 +194,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   }, [media?.id]);
 
   useEffect(() => {
+    if (typeof document === 'undefined' || !media) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [media?.id]);
+
+  useEffect(() => {
     setHasError(false);
     setIsLoading(true);
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(activeItem?.duration || 0);
-    setLikesCount(activeItem?.likesCount || 0);
-    setCommentsCount(activeItem?.commentsCount || 0);
-    setSharesCount(activeItem?.sharesCount || 0);
+    setLikesCount(activeItem?.likesCount ?? 0);
+    setCommentsCount(activeItem?.commentsCount ?? 0);
+    setSharesCount(activeItem?.sharesCount ?? 0);
+    setBookmarksCount(activeItem?.savesCount ?? 0);
     setIsEditingMeta(false);
     if (activeItem?.width && activeItem?.height) {
       setVideoDimensions({ width: activeItem.width, height: activeItem.height });
@@ -217,50 +232,66 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     if (activeItem) {
       // Determine creator info from media
       const targetUserId = activeItem.userId || 'usr_creator';
-      const targetEmail = activeItem.userEmail || (targetUserId.includes('@') ? targetUserId : `${targetUserId}@mastiapp.io`);
-      const targetName = targetEmail ? targetEmail.split('@')[0] : 'Masti Creator';
+      const targetEmail = activeItem.userEmail || (targetUserId.includes('@') ? targetUserId : '');
+      const targetName = activeItem.userName || (targetEmail ? targetEmail.split('@')[0] : 'Masti Creator');
       const formattedUsername = targetName.toLowerCase().replace(/[^a-z0-9_]/g, '');
 
       const initialCreator = {
         id: targetUserId,
         name: targetName.charAt(0).toUpperCase() + targetName.slice(1),
-        username: `@${formattedUsername}`,
-        avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(targetEmail || targetUserId)}`,
-        bio: 'Professional Video Creator & Masti Partner 🎥✨',
-        followersCount: 340,
-        followingCount: 48,
+        username: `@${formattedUsername || 'creator'}`,
+        avatarUrl: activeItem.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(targetEmail || targetUserId)}`,
+        bio: 'Masti Video Creator & Content Publisher',
+        postsCount: 0,
+        followersCount: 0,
+        followingCount: 0,
         isVerified: false,
         socialLinks: {
-          instagram: `https://instagram.com/${formattedUsername}`,
-          youtube: `https://youtube.com/@${formattedUsername}`,
+          instagram: formattedUsername ? `https://instagram.com/${formattedUsername}` : '',
+          youtube: '',
           facebook: '',
           twitter: '',
-          website: `https://${formattedUsername}.mastiapp.io`,
+          website: '',
           whatsapp: ''
         }
       };
 
       setCreatorProfile(initialCreator);
-      setFollowersCount(initialCreator.followersCount);
+      setFollowersCount(0);
 
-      // Fetch dynamic profile and follow state
+      // Fetch live media engagement counts (likes, comments, shares, saves)
+      if (activeItem.id) {
+        api.getMediaById(activeItem.id).then((res) => {
+          if (res?.success && res?.data) {
+            const fresh = res.data;
+            setLikesCount(fresh.likesCount ?? 0);
+            setCommentsCount(fresh.commentsCount ?? 0);
+            setSharesCount(fresh.sharesCount ?? 0);
+            setBookmarksCount(fresh.savesCount ?? 0);
+          }
+        }).catch((e: any) => console.warn('Could not refresh media counts:', e?.message));
+      }
+
+      // Fetch dynamic creator profile and follow state
       api.getUserSyncedProfile(targetEmail || targetUserId).then((res) => {
         if (res?.success && res?.data?.user) {
           const u = res.data.user;
+          const realFollowers = u.followersCount ?? 0;
+          const realFollowing = u.followingCount ?? 0;
+          const realPosts = u.postsCount ?? u.totalUploads ?? u.mediaCount ?? (Array.isArray(res.data.uploadedMedia) ? res.data.uploadedMedia.length : 0);
           setCreatorProfile((prev) => ({
             id: u.id || targetUserId,
             name: u.name || prev?.name || 'Masti Creator',
-            username: `@${(u.name || formattedUsername).toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
+            username: `@${(u.name || formattedUsername || 'creator').toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
             avatarUrl: u.avatarUrl || prev?.avatarUrl || '',
             bio: u.bio || prev?.bio || 'Masti Video Creator',
-            followersCount: u.followersCount || prev?.followersCount || 340,
-            followingCount: u.followingCount || prev?.followingCount || 48,
+            postsCount: realPosts,
+            followersCount: realFollowers,
+            followingCount: realFollowing,
             isVerified: u.isVerified !== undefined ? Boolean(u.isVerified) : false,
             socialLinks: u.socialLinks || prev?.socialLinks
           }));
-          if (u.followersCount !== undefined) {
-            setFollowersCount(u.followersCount);
-          }
+          setFollowersCount(realFollowers);
         }
       }).catch((e: any) => console.warn('Could not fetch creator profile:', e?.message));
 
@@ -286,7 +317,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         if (res.success && Array.isArray(res.data)) {
           const isSaved = res.data.some((item: any) => item.id === media.id || item._id === media.id);
           setIsBookmarked(isSaved);
-          setBookmarksCount(res.data.length);
         }
       }).catch((e: any) => console.warn('Could not fetch bookmark status:', e?.message));
     }
@@ -299,6 +329,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       if (res.success && res.data) {
         setIsLiked(res.data.isLiked);
         setLikesCount(res.data.likesCount);
+        setCurrentMedia(prev => {
+          const updated = prev ? { ...prev, likesCount: res.data.likesCount } : prev;
+          if (updated) onMediaUpdated?.(updated);
+          return updated;
+        });
         showToast('info', res.data.isLiked ? 'Liked' : 'Unliked', res.data.isLiked ? 'Saved to your favorites' : 'Like removed');
       }
     } catch (err: any) {
@@ -312,12 +347,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       const res = await api.toggleBookmark(media.id, user?.email || user?.id);
       if (res.success) {
         const nextSaved = res.isBookmarked ?? !isBookmarked;
+        const nextSavesCount = res.savesCount ?? (nextSaved ? bookmarksCount + 1 : Math.max(0, bookmarksCount - 1));
         setIsBookmarked(nextSaved);
-        if (res.savesCount !== undefined) {
-          setBookmarksCount(res.savesCount);
-        } else {
-          setBookmarksCount(prev => nextSaved ? prev + 1 : Math.max(0, prev - 1));
-        }
+        setBookmarksCount(nextSavesCount);
+        setCurrentMedia(prev => {
+          const updated = prev ? { ...prev, savesCount: nextSavesCount } : prev;
+          if (updated) onMediaUpdated?.(updated);
+          return updated;
+        });
         showToast('success', nextSaved ? 'Saved to Bookmarks' : 'Removed from Bookmarks', nextSaved ? 'Video saved to your collection.' : 'Video removed from saved collection.');
       }
     } catch (err: any) {
@@ -342,6 +379,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         setIsFollowing(res.data.isFollowing);
         if (res.data.followersCount !== undefined) {
           setFollowersCount(res.data.followersCount);
+          setCreatorProfile(prev => prev ? { ...prev, followersCount: res.data.followersCount } : prev);
         }
         showToast(
           'success',
@@ -364,6 +402,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       const res = await api.recordShare(media.id, 'clipboard', url, user?.id);
       if (res.success && res.data) {
         setSharesCount(res.data.totalShares);
+        setCurrentMedia(prev => {
+          const updated = prev ? { ...prev, sharesCount: res.data.totalShares } : prev;
+          if (updated) onMediaUpdated?.(updated);
+          return updated;
+        });
       }
       showToast('success', 'Link Copied & Share Saved', 'Video streaming URL copied to clipboard.');
     } catch (err: any) {
@@ -371,7 +414,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     }
   };
 
-  if (!media) return null;
+  if (!media || typeof document === 'undefined') return null;
 
   const togglePlay = () => {
     if (videoRef.current) {
@@ -610,11 +653,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/90 backdrop-blur-xl animate-in fade-in duration-200">
-      <div className="relative w-full max-w-5xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+  return createPortal(
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-2.5 sm:p-6 bg-slate-950/90 backdrop-blur-xl animate-in fade-in duration-200">
+      <div className="relative w-full max-w-5xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
         {/* Header Bar */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/90 shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-800 bg-slate-900/90 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="p-2 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 shrink-0">
               <Film className="w-5 h-5" />
@@ -1321,13 +1364,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                 </div>
 
                 {/* Creator Stats */}
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80 text-center">
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/80 text-center">
+                  <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
+                    <span className="text-xs font-bold text-white block">{creatorProfile.postsCount ?? 0}</span>
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wider">Posts</span>
+                  </div>
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
                     <span className="text-xs font-bold text-purple-300 block">{followersCount}</span>
                     <span className="text-[10px] text-slate-400 uppercase tracking-wider">Followers</span>
                   </div>
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
-                    <span className="text-xs font-bold text-slate-200 block">{creatorProfile.followingCount || 48}</span>
+                    <span className="text-xs font-bold text-slate-200 block">{creatorProfile.followingCount ?? 0}</span>
                     <span className="text-[10px] text-slate-400 uppercase tracking-wider">Following</span>
                   </div>
                 </div>
@@ -1418,7 +1465,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   }`}
                 >
                   <Heart className={`w-4 h-4 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
-                  <span className="truncate text-[11px]">{likesCount} Likes</span>
+                  <span className="truncate text-[11px]">{likesCount} {likesCount === 1 ? 'Like' : 'Likes'}</span>
                 </button>
 
                 {/* Comments Button */}
@@ -1428,7 +1475,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 bg-slate-950 hover:bg-indigo-600/20 text-slate-300 hover:text-indigo-300 border border-slate-800 hover:border-indigo-500/40 rounded-xl text-xs font-bold transition-all"
                 >
                   <MessageSquare className="w-4 h-4 text-indigo-400" />
-                  <span className="truncate text-[11px]">{commentsCount} Chat</span>
+                  <span className="truncate text-[11px]">{commentsCount} {commentsCount === 1 ? 'Comment' : 'Comments'}</span>
                 </button>
 
                 {/* Bookmark / Save Button */}
@@ -1442,7 +1489,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   }`}
                 >
                   <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-amber-400 text-amber-400' : ''}`} />
-                  <span className="truncate text-[11px]">{isBookmarked ? 'Saved' : 'Save'}</span>
+                  <span className="truncate text-[11px]">{bookmarksCount} {isBookmarked ? 'Saved' : (bookmarksCount === 1 ? 'Save' : 'Saves')}</span>
                 </button>
 
                 {/* Share Button */}
@@ -1452,7 +1499,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   className="flex flex-col items-center justify-center gap-1 py-2 px-1.5 bg-slate-950 hover:bg-emerald-600/20 text-slate-300 hover:text-emerald-300 border border-slate-800 hover:border-emerald-500/40 rounded-xl text-xs font-bold transition-all"
                 >
                   <Share2 className="w-4 h-4 text-emerald-400" />
-                  <span className="truncate text-[11px]">{sharesCount} Share</span>
+                  <span className="truncate text-[11px]">{sharesCount} {sharesCount === 1 ? 'Share' : 'Shares'}</span>
                 </button>
               </div>
             </div>
@@ -1542,11 +1589,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
           media={activeItem}
           isOpen={showCommentsDrawer}
           onClose={() => setShowCommentsDrawer(false)}
-          onCommentsUpdated={(mediaId, count) => {
+          onCommentsUpdated={(_mediaId, count) => {
             setCommentsCount(count);
+            setCurrentMedia(prev => {
+              const updated = prev ? { ...prev, commentsCount: count } : prev;
+              if (updated) onMediaUpdated?.(updated);
+              return updated;
+            });
           }}
         />
       )}
-    </div>
+    </div>,
+    document.body
   );
 };
