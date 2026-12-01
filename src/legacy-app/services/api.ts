@@ -644,18 +644,15 @@ export const api = {
   updateMonetizationControl: async (identifier: string, data: {
     isEnabled?: boolean;
     monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
-    walletBalance?: number | null;
-    totalEarnings?: number | null;
-    walletDelta?: number;
-    earningsDelta?: number;
+    walletBalance?: number;
+    totalEarnings?: number;
     rpm?: number;
-    ratePer10kViews?: number;
     cpm?: number;
     upiId?: string;
     accountHolderName?: string;
     note?: string;
   }) => {
-    const res = await apiFetch(`/api/v1/social/monetization/control/${encodeURIComponent(identifier)}`, {
+    const res = await apiFetch(`/api/v1/social/monetization/control/${identifier}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -815,14 +812,14 @@ export const api = {
     return res.json();
   },
 
-  updatePayoutStatus: async (id: string, status: 'completed' | 'rejected', transactionRef?: string, message?: string) => {
+  updatePayoutStatus: async (id: string, status: 'completed' | 'rejected', transactionRef?: string) => {
     const res = await apiFetch(`/api/admin/payouts/${id}/status`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders()
       },
-      body: JSON.stringify({ status, transactionRef, message, reason: message })
+      body: JSON.stringify({ status, transactionRef })
     });
     return res.json();
   },
@@ -831,29 +828,6 @@ export const api = {
     const res = await apiFetch(`/api/admin/payouts/${id}`, {
       method: 'DELETE',
       headers: getAuthHeaders()
-    });
-    return res.json();
-  },
-
-  bulkDeletePayoutRequests: async (ids: string[]) => {
-    const res = await apiFetch('/api/admin/payouts/bulk-delete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders()
-      },
-      body: JSON.stringify({ ids })
-    });
-    return res.json();
-  },
-
-  createExamplePayoutRequest: async () => {
-    const res = await apiFetch('/api/admin/payouts/example', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders()
-      }
     });
     return res.json();
   }
