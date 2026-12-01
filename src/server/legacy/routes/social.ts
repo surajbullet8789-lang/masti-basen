@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { Router, Request, Response } from '../shims/express';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
+import { AuthenticatedRequest, optionalAuth } from '../middleware/auth';
 import { buildQualityOptions } from '../services/videoQuality';
 
 const router = Router();
@@ -100,12 +100,17 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
               id: targetUserId,
               name: identifier.split('@')[0],
               email: identifier,
-              avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(identifier)}`,
-              bio: 'Masti Video Creator',
+              avatarUrl: '',
+              bio: '',
+              socialLinks: {},
               followersCount: 0,
               followingCount: 0,
+              postsCount: userMedia.length,
               totalUploads: userMedia.length,
               totalLikesReceived: 0,
+              totalCommentsReceived: 0,
+              totalSharesReceived: 0,
+              totalSavesReceived: 0,
               apiKey: `mb_live_${targetUserId}`
             },
             uploadedMedia: userMedia,
@@ -813,7 +818,6 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
       walletBalance: monetization.walletBalance,
       totalEarnings: monetization.totalEarnings,
       rpm: monetization.rpm,
-      ratePer10kViews: monetization.ratePer10kViews,
       totalViews: monetization.totalViews,
       monetizedViews: monetization.monetizedViews,
       cpm: monetization.cpm,
@@ -834,8 +838,6 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
         customAdUnits: admob.customAdUnits || [],
         adFrequency: admob.adFrequency || 4,
         reelsAdFrequency: admob.adFrequency || 4,
-        earningRatePer10kViews: admob.earningRatePer10kViews ?? 100,
-        earningRatePer1000Views: admob.earningRatePer1000Views ?? 10,
         testMode: Boolean(admob.testMode)
       },
       bankDetails: monetization.bankDetails,
@@ -848,37 +850,30 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
   }
 });
 
-// Control / Toggle / Update Monetization for a user (Enable/Disable creator earnings & rates from MastiBase)
+// Control / Toggle / Update Monetization for a user (Enable/Disable creator earnings from MastiBase)
 router.post([
   '/monetization/control/:identifier',
   '/monetization/toggle/:identifier',
   '/monetization/:identifier/toggle',
   '/user/:identifier/monetization',
   '/user/:identifier/monetize-toggle'
-], authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+], (req: Request, res: Response) => {
   try {
     const { identifier } = req.params;
-    const body = req.body || {};
-    const updatePayload: any = { ...body };
-    if (body.isEnabled !== undefined) {
-      updatePayload.isEnabled = Boolean(body.isEnabled);
-      if (!body.monetizationStatus) {
-        updatePayload.monetizationStatus = updatePayload.isEnabled ? 'active' : 'disabled';
-      }
-    } else if (body.monetizationStatus !== undefined) {
-      updatePayload.monetizationStatus = body.monetizationStatus;
-      updatePayload.isEnabled = body.monetizationStatus === 'active' || body.monetizationStatus === 'approved';
+    const updatePayload: Record<string, any> = { ...req.body };
+    if (req.body.isEnabled !== undefined || req.body.monetizationStatus !== undefined) {
+      const isEnabled = req.body.isEnabled !== undefined
+        ? Boolean(req.body.isEnabled)
+        : req.body.monetizationStatus === 'active';
+      updatePayload.isEnabled = isEnabled;
+      updatePayload.monetizationStatus = req.body.monetizationStatus || (isEnabled ? 'active' : 'disabled');
     }
     const updated = db.updateUserMonetization(identifier, updatePayload);
     return res.json({
       success: true,
-      message: `Monetization for ${identifier} updated (Wallet: ₹${updated.walletBalance.toFixed(2)}, 10k Rate: ₹${Number(updated.ratePer10kViews ?? 100).toFixed(2)})`,
+      message: `Monetization for ${identifier} is now ${updated.isEnabled ? 'ENABLED (ACTIVE)' : 'DISABLED (AdMob-Only / Owner Earns 100%)'}`,
       isEnabled: updated.isEnabled,
       monetizationStatus: updated.monetizationStatus,
-      ratePer10kViews: updated.ratePer10kViews,
-      rpm: updated.rpm,
-      walletBalance: updated.walletBalance,
-      totalEarnings: updated.totalEarnings,
       data: updated
     });
   } catch (err: any) {
@@ -886,23 +881,10 @@ router.post([
   }
 });
 
-// Request withdrawal / payout from Masti Video App
-router.post(['/monetization/payout', '/payout', '/withdraw'], (req: Request, res: Response) => {
+// Request withdrawal / payout
+router.post('/monetization/payout', (req: Request, res: Response) => {
   try {
-    const {
-      userId: rawUserId,
-      email,
-      userName,
-      userAvatar,
-      amount,
-      method,
-      accountInfo,
-      accountHolderName,
-      bankName,
-      accountNumber,
-      ifsc,
-      upiId
-    } = req.body;
+    const { userId: rawUserId, email, amount, method, accountInfo, accountHolderName, bankName, accountNumber, ifsc, upiId } = req.body;
     const reqUser = getRequester(req as any);
     const targetUserId = (rawUserId && rawUserId !== 'usr_anonymous')
       ? resolveCanonicalUserId(rawUserId)
@@ -916,16 +898,6 @@ router.post(['/monetization/payout', '/payout', '/withdraw'], (req: Request, res
 
     if (!amount || Number(amount) <= 0) {
       return res.status(400).json({ success: false, error: 'Payout amount must be greater than 0' });
-    }
-
-    // Ensure user exists in MastiBase so request appears with full name/email/avatar in Withdrawal Requests
-    if (!db.findUserById(targetUserId)) {
-      db.syncUserFromApp({
-        userId: targetUserId,
-        userName: userName || accountHolderName || (email ? String(email).split('@')[0] : 'Masti App Creator'),
-        email: email ? String(email).trim() : undefined,
-        userAvatar: userAvatar ? String(userAvatar).trim() : undefined
-      });
     }
 
     const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank_transfer' : 'upi';
@@ -948,21 +920,17 @@ router.post(['/monetization/payout', '/payout', '/withdraw'], (req: Request, res
       cleanMethod as any,
       cleanAccountInfo,
       {
-        accountHolderName: accountHolderName ? String(accountHolderName).trim() : (userName ? String(userName).trim() : undefined),
+        accountHolderName: accountHolderName ? String(accountHolderName).trim() : undefined,
         bankName: bankName ? String(bankName).trim() : undefined,
         accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
         ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
         upiId: upiId ? String(upiId).trim() : undefined,
-        userName: userName ? String(userName).trim() : undefined,
-        userEmail: email ? String(email).trim() : undefined,
-        avatarUrl: userAvatar ? String(userAvatar).trim() : undefined,
-        allowAppManagedBalance: true
       }
     );
     const updatedMonetization = db.getMonetizationData(targetUserId);
     return res.status(201).json({
       success: true,
-      message: `Withdrawal request of ₹${Number(amount).toFixed(2)} received via ${cleanMethod === 'bank_transfer' ? 'BANK TRANSFER' : 'UPI'} and sent for Admin approval!`,
+      message: `Withdrawal of ₹${Number(amount).toFixed(2)} processed successfully via ${cleanMethod === 'bank_transfer' ? 'BANK TRANSFER' : 'UPI'}!`,
       walletBalance: updatedMonetization.walletBalance,
       totalEarnings: updatedMonetization.totalEarnings,
       payout,
