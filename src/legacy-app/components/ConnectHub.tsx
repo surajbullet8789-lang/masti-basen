@@ -254,15 +254,22 @@ export const ConnectHub: React.FC = () => {
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "platform": "whatsapp" | "facebook" | "direct" }
         Returns: { "success": true, "sharesCount": number }
 
-   D. REAL MEDIA UPLOADER (CAMERA & GALLERY):
-      - Upload Video: POST "${currentBaseUrl}/api/v1/media/upload"
+   D. REAL MEDIA UPLOADER & AUTOMATIC MULTI-QUALITY (260p–1080p):
+      - Upload Video: POST "${currentBaseUrl}/api/v1/media/upload" (or POST "${currentBaseUrl}/api/videos/upload")
         Type: multipart/form-data
         Parameters:
-        • "files" (the MP4/image file)
+        • "files" (or "video" on /api/videos/upload) (the MP4/image file)
         • "userEmail" (uploader's email)
         • "title" (video title)
         • "description" (optional description / hashtags)
-        Returns: { "success": true, "videoUrl": "...", "thumbnailUrl": "...", "qualities": [...] }
+        • Optional: "width", "height", "duration"
+        Returns: { "success": true, "videoUrl": "...", "thumbnailUrl": "...", "width": number, "height": number, "sourceShortSide": number, "qualityStatus": "pending" | "ready", "qualities": [...], "qualityUrls": {...} }
+      - Note on Quality Variants (260p, 360p, 460p, 720p, 1080p):
+        • MastiBase automatically probes video dimensions and queues any new video as "qualityStatus": "pending" so MastiBase Auto Quality Builder generates separate real MP4 files (260p, 360p, 460p, 720p, 1080p without upscaling).
+        • If your app pre-encodes MP4 variants on device, upload each MP4 to:
+          POST "${currentBaseUrl}/api/v1/media/:id/quality/:quality" (where :quality is 260p | 360p | 460p | 720p | 1080p, multipart field "file")
+          and finalize with POST "${currentBaseUrl}/api/v1/media/:id/quality-status" { "qualityStatus": "ready" }.
+        • Feed endpoints ONLY advertise saved real qualityFiles ("item.qualities" & "item.qualityUrls"). Always select "auto" when saved variants are still pending.
 
    E. CREATOR WALLET, AD REVENUE & EARNINGS:
       - Load Balance & Stats: GET "${currentBaseUrl}/api/v1/social/monetization/:email"
@@ -346,7 +353,17 @@ export const getVideoQualityUrl = (videoItem, quality = 'auto') => {
   if (videoItem.qualityUrls && videoItem.qualityUrls[quality]) {
     return videoItem.qualityUrls[quality];
   }
-  return \`\${MASTI_BASE_URL}/api/v1/media/stream/\${videoItem.id}?quality=\${quality}\`;
+  return videoItem.videoUrl || \`\${MASTI_BASE_URL}/api/v1/media/stream/\${videoItem.id}\`;
+};
+
+// 2.2 Upload a pre-encoded quality MP4 variant (260p, 360p, 460p, 720p, 1080p)
+export const uploadVideoQualityVariant = async (mediaId, quality, mp4Blob) => {
+  const formData = new FormData();
+  formData.append('file', mp4Blob, \`\${mediaId}_\${quality}.mp4\`);
+  const { data } = await client.post(\`/api/v1/media/\${mediaId}/quality/\${quality}\`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  });
+  return data;
 };
 
 // 3. Social Interactions (Like, Comment, Save, Share)
@@ -1065,8 +1082,14 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
                 <tr>
                   <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
                   <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/media/upload</td>
-                  <td className="py-3 px-3 text-slate-300 font-sans">Upload video linked to userEmail</td>
-                  <td className="py-3 px-3 text-slate-400 font-sans">Uploaded media record with stream URL</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">Upload video & auto-probe dimensions + queue 260p–1080p</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">Media record with width/height, qualityStatus & stream URL</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
+                  <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/media/:id/quality/:quality</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">Save verified MP4 variant (260p, 360p, 460p, 720p, 1080p)</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">Updated qualityFiles, qualities & qualityUrls</td>
                 </tr>
                 <tr>
                   <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>

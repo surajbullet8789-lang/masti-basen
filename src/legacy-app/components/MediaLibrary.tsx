@@ -11,6 +11,12 @@ import { RichCaption } from './RichCaption.js';
 import { UserMonetizationCard } from './UserMonetizationCard.js';
 import { UserFoldersFullscreenModal } from './UserFoldersFullscreenModal.js';
 import {
+  canManageVideoQuality,
+  getEligibleQualitiesForMedia,
+  getSavedQualitiesForMedia,
+  isVideoPendingQuality
+} from '../utils/autoQualityQueue.js';
+import {
   Film,
   Image as ImageIcon,
   Music,
@@ -69,6 +75,13 @@ interface MediaLibraryProps {
   onSelectImage: (media: MediaFile) => void;
   onSelectAudio?: (media: MediaFile) => void;
   onNavigateToUpload: () => void;
+  activeQualityJob?: {
+    mediaId: string;
+    title: string;
+    quality: string;
+    percent: number;
+  } | null;
+  onBuildVideoQualities?: (item: MediaFile) => void;
 }
 
 const UniqueMastiVerifiedBadge = ({ className = "w-3.5 h-3.5" }: { className?: string }) => (
@@ -101,7 +114,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   onSelectVideo,
   onSelectImage,
   onSelectAudio,
-  onNavigateToUpload
+  onNavigateToUpload,
+  activeQualityJob = null,
+  onBuildVideoQualities
 }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'video' | 'audio' | 'image' | 'profiles'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1290,6 +1305,11 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
 
             const creatorDisplayName = item.userName || (item.userEmail ? item.userEmail.split('@')[0] : (item.userId || 'Masti User'));
             const creatorMatch = creatorsList.find(c => c.id === item.userId || c.email === item.userEmail);
+            const savedQualities = isVideo ? getSavedQualitiesForMedia(item) : [];
+            const eligibleQualities = isVideo ? getEligibleQualitiesForMedia(item) : [];
+            const isBuildingThis = isVideo && activeQualityJob?.mediaId === item.id;
+            const canBuildThis = Boolean(isVideo && !item.storedName?.startsWith('external_') && onBuildVideoQualities && canManageVideoQuality(item, user));
+            const needsBuild = isVideo && !item.storedName?.startsWith('external_') && (isVideoPendingQuality(item, user) || item.qualityStatus === 'failed');
 
             return (
               <div
@@ -1369,11 +1389,16 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
                     </button>
 
-                    {/* Format & 4K Badges */}
+                    {/* Format & Quality Badges */}
                     <div className="flex items-center gap-1.5">
                       {(isVideo && ((item.width && item.width >= 3800) || (item.height && item.height >= 2000) || item.tags?.includes('4k'))) && (
                         <span className="px-1.5 py-0.5 rounded-md bg-purple-600 text-[9px] font-mono font-extrabold text-white shadow-sm uppercase">
                           4K UHD
+                        </span>
+                      )}
+                      {isVideo && savedQualities.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-emerald-600/90 text-[9px] font-mono font-extrabold text-white shadow-sm">
+                          {savedQualities[savedQualities.length - 1]}-{savedQualities[0]} ({savedQualities.length})
                         </span>
                       )}
                       <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-md text-[10px] font-mono font-bold text-slate-200 border border-slate-800 uppercase">
@@ -1381,6 +1406,39 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* Quality Builder Pill (bottom-left) */}
+                  {isVideo && !item.storedName?.startsWith('external_') && (isBuildingThis || (canBuildThis && needsBuild)) && (
+                    <div className="absolute bottom-2.5 left-2.5 z-10 pointer-events-auto">
+                      {isBuildingThis ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-600/95 text-[10px] font-bold text-white shadow-md">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>{activeQualityJob?.quality} {activeQualityJob?.percent}%</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onBuildVideoQualities?.(item);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold text-white shadow-md transition-colors ${
+                            item.qualityStatus === 'failed'
+                              ? 'bg-rose-600 hover:bg-rose-500'
+                              : 'bg-amber-600 hover:bg-amber-500'
+                          }`}
+                          title={`Build real ${eligibleQualities.join(', ')} MP4 variants`}
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>
+                            {item.qualityStatus === 'failed'
+                              ? 'Retry Qualities'
+                              : `Build ${eligibleQualities.length}Q`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* Size & Duration pill */}
                   <div className="absolute bottom-2.5 right-2.5 pointer-events-none flex items-center gap-1.5">
@@ -1692,6 +1750,11 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                   const isSelected = selectedIds.includes(item.id);
                   const isVideo = item.mediaType === 'video';
                   const isAudio = item.mediaType === 'audio';
+                  const savedQualities = isVideo ? getSavedQualitiesForMedia(item) : [];
+                  const eligibleQualities = isVideo ? getEligibleQualitiesForMedia(item) : [];
+                  const isBuildingThis = isVideo && activeQualityJob?.mediaId === item.id;
+                  const canBuildThis = Boolean(isVideo && !item.storedName?.startsWith('external_') && onBuildVideoQualities && canManageVideoQuality(item, user));
+                  const needsBuild = isVideo && !item.storedName?.startsWith('external_') && (isVideoPendingQuality(item, user) || item.qualityStatus === 'failed');
 
                   const handleRowClick = () => {
                     if (isAudio && onSelectAudio) {
@@ -1761,6 +1824,33 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                                 <span className="px-1.5 py-0.2 rounded bg-slate-800 text-[9px] font-mono text-indigo-300 border border-slate-700 shrink-0">
                                   {formatDuration(item.duration)}
                                 </span>
+                              )}
+                              {isVideo && savedQualities.length > 0 && (
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-950/80 text-[9px] font-mono font-bold text-emerald-300 border border-emerald-700/60 shrink-0">
+                                  {savedQualities.length}/{eligibleQualities.length}Q Ready
+                                </span>
+                              )}
+                              {isVideo && isBuildingThis && (
+                                <span className="px-1.5 py-0.2 rounded bg-cyan-950/90 text-[9px] font-mono font-bold text-cyan-300 border border-cyan-700/60 shrink-0 inline-flex items-center gap-1">
+                                  <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                  {activeQualityJob?.quality} {activeQualityJob?.percent}%
+                                </span>
+                              )}
+                              {isVideo && !isBuildingThis && canBuildThis && needsBuild && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onBuildVideoQualities?.(item);
+                                  }}
+                                  className={`px-1.5 py-0.2 rounded text-[9px] font-bold shrink-0 transition-colors ${
+                                    item.qualityStatus === 'failed'
+                                      ? 'bg-rose-600/90 hover:bg-rose-500 text-white'
+                                      : 'bg-amber-600/90 hover:bg-amber-500 text-white'
+                                  }`}
+                                >
+                                  {item.qualityStatus === 'failed' ? 'Retry Qualities' : `Build ${eligibleQualities.length}Q`}
+                                </button>
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 mt-0.5">
