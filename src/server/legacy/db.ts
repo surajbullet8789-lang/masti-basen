@@ -184,162 +184,9 @@ class Database {
 
   private ensureOwnerUserExists() {
     this.purgeAllFakeUsersAndMedia();
-    if (!Array.isArray(this.data.payouts) || this.data.payouts.length === 0) {
-      this.data.payouts = [
-        {
-          id: 'pay_sample_rahul1',
-          userId: 'usr_sample_rahul',
-          amount: 500,
-          currency: 'INR',
-          status: 'pending',
-          method: 'upi',
-          accountInfo: 'UPI: rahulmasti@oksbi (Rahul Kumar)',
-          accountHolderName: 'Rahul Kumar',
-          upiId: 'rahulmasti@oksbi',
-          transactionRef: 'MB_UPI_SAMPLE_12345',
-          createdAt: new Date().toISOString()
-        }
-      ];
+    if (!Array.isArray(this.data.payouts)) {
+      this.data.payouts = [];
     }
-
-    // Reset all mock wallet balances and fake bank details to real zero / empty
-    for (const u of this.data.users) {
-      if ((u as any).monetizationSettings) {
-        (u as any).monetizationSettings.walletBalance = 0;
-        (u as any).monetizationSettings.totalEarnings = 0;
-        if ((u as any).monetizationSettings.bankDetails) {
-          const bd = (u as any).monetizationSettings.bankDetails;
-          // Clear any mock prefilled UPI/Bank accounts
-          bd.upiId = '';
-          bd.accountNumber = '';
-          bd.ifsc = '';
-          bd.bankName = '';
-          bd.accountHolderName = u.name || '';
-        }
-      }
-    }
-    this.persist();
-  }
-
-  private seedInitialPayouts() {
-    const defaultUsers: User[] = [
-      {
-        id: 'usr_rohit_masti',
-        name: 'Rohit Kumar',
-        email: 'rohit@mastiapp.io',
-        role: 'user' as any,
-        isVerified: false,
-        passwordHash: 'seeded',
-        apiKey: 'mb_live_rohit_masti',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=150'
-      } as any,
-      {
-        id: 'usr_priya_dance',
-        name: 'Priya Sharma',
-        email: 'priya@mastiapp.io',
-        role: 'user' as any,
-        isVerified: false,
-        passwordHash: 'seeded',
-        apiKey: 'mb_live_priya_dance',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        avatarUrl: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&q=80&w=150'
-      } as any,
-      {
-        id: 'usr_deepak_vlogs',
-        name: 'Deepak Verma',
-        email: 'deepak@mastiapp.io',
-        role: 'user' as any,
-        isVerified: false,
-        passwordHash: 'seeded',
-        apiKey: 'mb_live_deepak_vlogs',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&q=80&w=150'
-      } as any,
-      {
-        id: 'usr_amit_comedy',
-        name: 'Amit Desi Comedy',
-        email: 'amit@mastiapp.io',
-        role: 'user' as any,
-        isVerified: false,
-        passwordHash: 'seeded',
-        apiKey: 'mb_live_amit_comedy',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        avatarUrl: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&q=80&w=150'
-      } as any
-    ];
-
-    for (const u of defaultUsers) {
-      const existingUser = this.data.users.find(existing => existing.id === u.id);
-      if (!existingUser) {
-        this.data.users.push(u);
-      } else {
-        // Force the seeded demo users to be unverified by default so they match the rule
-        existingUser.isVerified = false;
-      }
-    }
-
-    this.data.payouts = [
-      {
-        id: 'pay_rohit1',
-        userId: 'usr_rohit_masti',
-        amount: 1500,
-        currency: 'INR',
-        status: 'pending',
-        method: 'upi',
-        accountInfo: 'UPI: rohitkumar@ybl (Rohit Kumar)',
-        accountHolderName: 'Rohit Kumar',
-        upiId: 'rohitkumar@ybl',
-        transactionRef: 'MB_UPI_' + Math.floor(100000000 + Math.random() * 900000000),
-        createdAt: new Date().toISOString()
-      },
-      {
-        id: 'pay_priya1',
-        userId: 'usr_priya_dance',
-        amount: 3200,
-        currency: 'INR',
-        status: 'pending',
-        method: 'bank_transfer',
-        accountInfo: 'Bank: State Bank of India, A/C: 39402560911, IFSC: SBIN0007892, Holder: Priya Sharma',
-        accountHolderName: 'Priya Sharma',
-        bankName: 'State Bank of India (SBI)',
-        accountNumber: '39402560911',
-        ifsc: 'SBIN0007892',
-        transactionRef: 'MB_BANK_' + Math.floor(100000000 + Math.random() * 900000000),
-        createdAt: new Date(Date.now() - 3600000).toISOString()
-      },
-      {
-        id: 'pay_deepak1',
-        userId: 'usr_deepak_vlogs',
-        amount: 850,
-        currency: 'INR',
-        status: 'pending',
-        method: 'paytm',
-        accountInfo: 'UPI: 9876543210@paytm (Deepak Verma)',
-        accountHolderName: 'Deepak Verma',
-        upiId: '9876543210@paytm',
-        transactionRef: 'MB_PAYTM_' + Math.floor(100000000 + Math.random() * 900000000),
-        createdAt: new Date(Date.now() - 7200000).toISOString()
-      },
-      {
-        id: 'pay_amit1',
-        userId: 'usr_amit_comedy',
-        amount: 5000,
-        currency: 'INR',
-        status: 'completed',
-        method: 'upi',
-        accountInfo: 'UPI: amitcomedy@oksbi (Amit Sharma)',
-        accountHolderName: 'Amit Sharma',
-        upiId: 'amitcomedy@oksbi',
-        transactionRef: 'MB_UPI_938472918',
-        createdAt: new Date(Date.now() - 86400000).toISOString()
-      }
-    ];
-
     this.persist();
   }
 
@@ -466,11 +313,22 @@ class Database {
       return true;
     });
 
-    // Clean related artifacts
-    this.data.payouts = (this.data.payouts || []).filter(p => validUserIds.has(p.userId));
+    const validMediaIds = new Set(this.data.media_files.map(m => m.id));
+
+    // Clean related artifacts & strip any sample/fake payouts
+    this.data.payouts = (this.data.payouts || []).filter(p =>
+      validUserIds.has(p.userId) &&
+      !String(p.id || '').startsWith('pay_sample') &&
+      !String(p.userId || '').startsWith('usr_sample') &&
+      !String(p.transactionRef || '').startsWith('MB_UPI_SAMPLE') &&
+      String(p.upiId || '').toLowerCase() !== 'rahulmasti@oksbi'
+    );
     this.data.api_keys = this.data.api_keys.filter(k => validUserIds.has(k.userId));
     this.data.chats = this.data.chats.filter(c => validUserIds.has(c.senderId) && (!c.receiverId || validUserIds.has(c.receiverId)));
-    this.data.likes = this.data.likes.filter(l => validUserIds.has(l.userId));
+    this.data.likes = this.data.likes.filter(l => validUserIds.has(l.userId) && validMediaIds.has(l.mediaId));
+    this.data.comments = (this.data.comments || []).filter(c => validMediaIds.has(c.mediaId));
+    this.data.shares = (this.data.shares || []).filter(s => validMediaIds.has(s.mediaId));
+    this.data.saves = (this.data.saves || []).filter(s => validMediaIds.has(s.mediaId));
     this.data.follows = this.data.follows.filter(f => validUserIds.has(f.followerId) && validUserIds.has(f.followingId));
 
     const removedUsers = initialUserCount - this.data.users.length;
@@ -783,8 +641,8 @@ class Database {
       email,
       phoneNumber: params.phoneNumber,
       authProvider: 'firebase',
-      avatarUrl: params.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(displayName)}`,
-      bio: 'Masti Video Creator',
+      avatarUrl: params.avatarUrl || '',
+      bio: '',
       followersCount: 0,
       followingCount: 0,
       totalLikes: 0,
@@ -1023,7 +881,7 @@ class Database {
           userId: u.id,
           userName: u.name,
           userEmail: u.email,
-          userAvatar: (u as any).avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.name || u.email)}`,
+          userAvatar: (u as any).avatarUrl || '',
           count: 0,
           totalSize: 0,
           videoCount: 0,
@@ -1804,8 +1662,8 @@ class Database {
       monetizedViews,
       currency: 'INR',
       bankDetails: {
-        upiId: custom.upiId || (user as any)?.upiId || `${user?.email ? user.email.split('@')[0] : 'creator'}@oksbi`,
-        accountHolderName: custom.accountHolderName || user?.name || 'Masti Creator'
+        upiId: custom.upiId || (user as any)?.upiId || '',
+        accountHolderName: custom.accountHolderName || user?.name || ''
       },
       payouts: userPayouts
     };
@@ -1848,7 +1706,10 @@ class Database {
       delete currentSettings.totalEarnings;
     }
 
-    let newStatus: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended' = 'active';
+    const existingStatus = (user as any).monetizationStatus
+      || (currentSettings.isEnabled === true ? 'active' : 'disabled');
+    let newStatus: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended' = existingStatus;
+    const hasStatusChange = update.monetizationStatus !== undefined || update.isEnabled !== undefined;
 
     if (update.monetizationStatus) {
       newStatus = update.monetizationStatus;
@@ -1856,8 +1717,6 @@ class Database {
       newStatus = 'disabled';
     } else if (update.isEnabled === true) {
       newStatus = 'active';
-    } else {
-      newStatus = (user as any).monetizationStatus || 'active';
     }
 
     (user as any).monetizationStatus = newStatus;
@@ -1874,17 +1733,18 @@ class Database {
     };
     user.updatedAt = new Date().toISOString();
 
-    // Create a real-time in-app notification for the user
-    this.createNotification({
-      userId: user.id,
-      actorId: 'masti_admin',
-      actorName: 'Masti Bash Admin',
-      type: 'monetization',
-      title: newStatus === 'active' ? '💰 Monetization Activated!' : '⚠️ Monetization Status Changed',
-      message: newStatus === 'active'
-        ? 'Admin has approved & enabled your monetization! Earnings from video views and payouts are active.'
-        : `Your creator monetization status has been set to: ${newStatus.toUpperCase()} by Admin.`
-    });
+    if (hasStatusChange && newStatus !== existingStatus) {
+      this.createNotification({
+        userId: user.id,
+        actorId: 'masti_admin',
+        actorName: 'Masti Bash Admin',
+        type: 'monetization',
+        title: newStatus === 'active' ? '💰 Monetization Activated!' : '⚠️ Monetization Status Changed',
+        message: newStatus === 'active'
+          ? 'Admin has approved & enabled your monetization! Earnings from video views and payouts are active.'
+          : `Your creator monetization status has been set to: ${newStatus.toUpperCase()} by Admin.`
+      });
+    }
 
     this.persist();
     return this.getMonetizationData(user.id);
@@ -2234,10 +2094,10 @@ class Database {
     const totalSharesReceived = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalSavesReceived = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalViewsReceived = userMedia.reduce((acc, m) => acc + (m.viewsCount || 0), 0);
-    const followersCount = Math.max(user?.followersCount || 0, followers.length);
-    const followingCount = Math.max(user?.followingCount || 0, following.length);
-
-    const defaultAvatar = `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user?.name || targetUserId)}`;
+    const uniqueFollowerIds = new Set(followers.map(f => f.followerId));
+    const uniqueFollowingIds = new Set(following.map(f => f.followingId));
+    const followersCount = Math.max(user?.followersCount || 0, uniqueFollowerIds.size);
+    const followingCount = Math.max(user?.followingCount || 0, uniqueFollowingIds.size);
 
     return {
       syncedAt: new Date().toISOString(),
@@ -2245,16 +2105,9 @@ class Database {
         id: targetUserId,
         name: user?.name || (targetEmail ? targetEmail.split('@')[0] : 'Masti Creator'),
         email: user?.email || targetEmail || `${targetUserId}@mastiapp.io`,
-        avatarUrl: (user as any)?.avatarUrl || defaultAvatar,
-        bio: (user as any)?.bio || 'Masti Video Creator & Content Publisher',
-        socialLinks: (user as any)?.socialLinks || {
-          instagram: `https://instagram.com/${(user?.name || 'masticreator').toLowerCase().replace(/\s+/g, '')}`,
-          youtube: '',
-          facebook: '',
-          twitter: '',
-          website: '',
-          whatsapp: ''
-        },
+        avatarUrl: (user as any)?.avatarUrl || '',
+        bio: (user as any)?.bio || '',
+        socialLinks: (user as any)?.socialLinks || {},
         followersCount,
         followingCount,
         postsCount: userMedia.length,
@@ -2319,8 +2172,10 @@ class Database {
       const userComments = this.data.comments.filter(c => mediaIdSet.has(c.mediaId)).length;
       const userShares = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
       const userSaves = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
-      const followers = this.data.follows.filter(f => f.followingId === u.id || (u.email && f.followingId?.toLowerCase() === u.email.toLowerCase())).length;
-      const following = this.data.follows.filter(f => f.followerId === u.id || (u.email && f.followerId?.toLowerCase() === u.email.toLowerCase())).length;
+      const followersList = this.data.follows.filter(f => f.followingId === u.id || (u.email && f.followingId?.toLowerCase() === u.email.toLowerCase()));
+      const followingList = this.data.follows.filter(f => f.followerId === u.id || (u.email && f.followerId?.toLowerCase() === u.email.toLowerCase()));
+      const followers = new Set(followersList.map(f => f.followerId)).size;
+      const following = new Set(followingList.map(f => f.followingId)).size;
 
       let badge = 'Creator';
       if (u.role === 'admin') badge = 'Official Admin';
@@ -2337,7 +2192,7 @@ class Database {
         username,
         email: u.email,
         role: u.role,
-        avatarUrl: (u as any).avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.name || u.email || u.id)}`,
+        avatarUrl: (u as any).avatarUrl || '',
         followersCount: Math.max(u.followersCount || 0, followers),
         followingCount: Math.max(u.followingCount || 0, following),
         postsCount: userMedia.length,
@@ -2348,16 +2203,9 @@ class Database {
         savesCount: userSaves,
         badge,
         isVerified: Boolean(u.isVerified),
-        bio: (u as any).bio || `Masti creator with ${userMedia.length} uploads and active community followers.`,
+        bio: (u as any).bio || '',
         monetization: this.getMonetizationData(u.id),
-        socialLinks: (u as any).socialLinks || {
-          instagram: `https://instagram.com/${username.toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
-          youtube: '',
-          facebook: '',
-          twitter: '',
-          website: '',
-          whatsapp: ''
-        },
+        socialLinks: (u as any).socialLinks || {},
         createdAt: u.createdAt
       };
     });
@@ -2669,7 +2517,7 @@ class Database {
       const creator = this.findUserById(video.userId) || this.findUserByEmail(video.userEmail || '');
       const creatorName = creator?.name || video.userName || 'Masti Creator';
       const creatorUsername = creator?.username || (creator?.email ? creator.email.split('@')[0] : `user_${(video.userId || 'guest').slice(0, 6)}`);
-      const creatorAvatar = (creator as any)?.avatarUrl || video.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(creatorName)}`;
+      const creatorAvatar = (creator as any)?.avatarUrl || video.userAvatar || '';
       const creatorFollowsCount = this.data.follows.filter(f => f.followingId === (creator?.id || video.userId)).length;
       const creatorFollowingCount = this.data.follows.filter(f => f.followerId === (creator?.id || video.userId)).length;
       const followersCount = Math.max(creator?.followersCount || 0, creatorFollowsCount);
@@ -2721,15 +2569,8 @@ class Database {
           name: creatorName,
           username: creatorUsername,
           avatarUrl: creatorAvatar,
-          bio: (creator as any)?.bio || 'Masti Video Creator',
-          socialLinks: (creator as any)?.socialLinks || {
-            instagram: `https://instagram.com/${creatorUsername}`,
-            youtube: '',
-            facebook: '',
-            twitter: '',
-            website: '',
-            whatsapp: ''
-          },
+          bio: (creator as any)?.bio || '',
+          socialLinks: (creator as any)?.socialLinks || {},
           followersCount,
           followingCount,
           isVerified: Boolean(creator?.isVerified)
