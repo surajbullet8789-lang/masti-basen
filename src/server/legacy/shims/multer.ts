@@ -37,6 +37,7 @@ function multer(opts: Opts = {}) {
           file.filename = name;
           file.destination = "/uploads";
           file.path = `/uploads/${name}`;
+          file._file = f;
           out.push(file);
         }
         if (mode === "single") req.file = out[0];
