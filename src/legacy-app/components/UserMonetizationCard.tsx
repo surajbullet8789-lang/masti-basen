@@ -10,7 +10,6 @@ import {
   IndianRupee,
   CheckCircle2,
   XCircle,
-  Sliders,
   Save,
   ShieldCheck,
   AlertTriangle,
@@ -35,6 +34,7 @@ interface UserMonetizationCardProps {
   initialData?: MonetizationData | null;
   onUpdate?: (updated: MonetizationData) => void;
   canControl?: boolean;
+  defaultOpenEdit?: boolean;
 }
 
 export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
@@ -44,7 +44,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   userAvatar,
   initialData,
   onUpdate,
-  canControl = true
+  canControl = true,
+  defaultOpenEdit = false
 }) => {
   const [data, setData] = useState<MonetizationData | null>(initialData || null);
   const [loading, setLoading] = useState(!initialData);
@@ -65,38 +66,39 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   const [withdrawUpiId, setWithdrawUpiId] = useState<string>('');
   const [withdrawSuccessInfo, setWithdrawSuccessInfo] = useState<PayoutTransaction | null>(null);
 
-  // Editable fields for rates/balance adjuster
-  const [showEditForm, setShowEditForm] = useState(false);
-  const [editBalance, setEditBalance] = useState<string>('');
-  const [editEarnings, setEditEarnings] = useState<string>('');
-  const [editRpm, setEditRpm] = useState<string>('1.00');
-  const [editCpm, setEditCpm] = useState<string>('1.00');
-  const [editUpiId, setEditUpiId] = useState<string>('');
-  const [autoCalc, setAutoCalc] = useState<boolean>(true);
+  // Simple unified controls state
+  const [customAdjustAmount, setCustomAdjustAmount] = useState<string>('50');
+  const [rate10kInput, setRate10kInput] = useState<string>(
+    initialData ? ((Number(initialData.rpm ?? 1)) * 10).toFixed(2) : '10.00'
+  );
+  const [savedBalanceMsg, setSavedBalanceMsg] = useState<string>('');
+  const [savedRateMsg, setSavedRateMsg] = useState<string>('');
 
   const { showToast } = useToast();
   const pollTimerRef = useRef<any>(null);
+  const isRateEditingRef = useRef<boolean>(false);
+  const lastSyncedRpmRef = useRef<number | null>(
+    initialData?.rpm !== undefined ? Number(initialData.rpm) : null
+  );
 
-  // Sync edit fields when data changes (only when form is closed)
+  // Sync 10k rate input from server ONLY when user is not typing
   useEffect(() => {
-    if (data && !showEditForm) {
-      setEditBalance(String(data.walletBalance || 0));
-      setEditEarnings(String(data.totalEarnings || 0));
-      setEditRpm(String(data.rpm || '1.00'));
-      setEditCpm(String(data.cpm || '1.00'));
-      setEditUpiId(data.bankDetails?.upiId || '');
-      setAutoCalc(!data.hasWalletOverride && !data.hasEarningsOverride);
+    if (!data) return;
+    const serverRpm = Number(data.rpm ?? 1);
+    if (!isRateEditingRef.current && lastSyncedRpmRef.current !== serverRpm) {
+      lastSyncedRpmRef.current = serverRpm;
+      setRate10kInput((serverRpm * 10).toFixed(2));
     }
-  }, [data, showEditForm]);
+  }, [data]);
 
   const populateFields = (item: MonetizationData) => {
-    const fallbackUpi = item.bankDetails?.upiId || (userEmail ? `${userEmail.split('@')[0]}@oksbi` : 'creator@oksbi');
-    if (!withdrawUpiId) setWithdrawUpiId(item.bankDetails?.upiId || fallbackUpi);
+    const fallbackUpi = item.bankDetails?.upiId || '';
+    if (!withdrawUpiId && fallbackUpi) setWithdrawUpiId(fallbackUpi);
     if (!withdrawAccountHolderName) setWithdrawAccountHolderName(item.bankDetails?.accountHolderName || userName || '');
     if (!withdrawBankName) setWithdrawBankName(item.bankDetails?.bankName || 'State Bank of India (SBI)');
     if (!withdrawAccountNumber) setWithdrawAccountNumber(item.bankDetails?.accountNumber || '');
     if (!withdrawIfsc) setWithdrawIfsc(item.bankDetails?.ifsc || '');
-    if (!withdrawAccountInfo) setWithdrawAccountInfo(fallbackUpi);
+    if (!withdrawAccountInfo && fallbackUpi) setWithdrawAccountInfo(fallbackUpi);
   };
 
   // Real-time fetch from Masti Video / Masti Bash shared backend
@@ -123,8 +125,11 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
 
   // Initial load + periodic polling for real-time live wallet sync
   useEffect(() => {
+    isRateEditingRef.current = false;
+    lastSyncedRpmRef.current = initialData?.rpm !== undefined ? Number(initialData.rpm) : null;
     if (initialData) {
       setData(initialData);
+      setRate10kInput(((Number(initialData.rpm ?? 1)) * 10).toFixed(2));
       populateFields(initialData);
       setLoading(false);
     } else {
@@ -141,29 +146,70 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
     };
   }, [userId]);
 
-  // Handle Save Custom Settings
-  const handleSaveCustomSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Handle Quick Earning Add / Cut (-₹100, -₹50, -₹10, +₹10, +₹50, +₹100, +₹500, custom)
+  const handleQuickAdjustBalance = async (delta: number) => {
+    if (saving || !Number.isFinite(delta) || delta === 0) return;
     setSaving(true);
+    setSavedBalanceMsg('');
     try {
+      const currentWallet = Number(data?.walletBalance ?? 0);
+      const currentTotal = Number(data?.totalEarnings ?? 0);
+      const nextWallet = Math.max(0, Number((currentWallet + delta).toFixed(2)));
+      const nextTotal = Math.max(0, Number((currentTotal + delta).toFixed(2)));
+
       const res = await api.updateMonetizationControl(userId, {
-        walletBalance: autoCalc ? null : (parseFloat(editBalance) || 0),
-        totalEarnings: autoCalc ? null : (parseFloat(editEarnings) || 0),
-        rpm: parseFloat(editRpm) || 0,
-        cpm: parseFloat(editCpm) || 0,
-        upiId: editUpiId
-      } as any);
+        walletBalance: nextWallet,
+        totalEarnings: nextTotal
+      });
 
       if (res.success && res.data) {
         setData(res.data);
-        showToast('success', 'Settings Saved', 'Monetization settings updated successfully.');
-        setShowEditForm(false);
+        const savedWallet = Number(res.data.walletBalance ?? nextWallet);
+        setSavedBalanceMsg(`Saved! Live Wallet ab ₹${savedWallet.toFixed(2)} hai.`);
+        showToast(
+          'success',
+          delta >= 0 ? `+₹${delta} Added & Saved` : `-₹${Math.abs(delta)} Deducted & Saved`,
+          `${userName} ka live wallet ab ₹${savedWallet.toFixed(2)} hai.`
+        );
         if (onUpdate) onUpdate(res.data);
       } else {
-        showToast('error', 'Update Failed', res.error || 'Could not update.');
+        showToast('error', 'Failed', res.error || 'Could not adjust earning');
       }
     } catch (err: any) {
-      showToast('error', 'Error', err.message || 'Something went wrong.');
+      showToast('error', 'Error', err.message || 'Failed to adjust earning');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Handle Save 10,000 Views Rate (₹)
+  const handleSave10kRate = async (targetRate10k?: number) => {
+    if (saving) return;
+    const rawVal = targetRate10k !== undefined ? targetRate10k : parseFloat(rate10kInput);
+    if (!Number.isFinite(rawVal) || rawVal < 0) {
+      showToast('error', 'Invalid Rate', 'Kripya sahi rate (₹) dalein.');
+      return;
+    }
+    const nextRpm = Number((rawVal / 10).toFixed(4));
+    isRateEditingRef.current = false;
+    setSaving(true);
+    setSavedRateMsg('');
+    try {
+      const res = await api.updateMonetizationControl(userId, { rpm: nextRpm });
+      if (res.success && res.data) {
+        const savedRpm = Number(res.data.rpm ?? nextRpm);
+        const savedRate10k = savedRpm * 10;
+        lastSyncedRpmRef.current = savedRpm;
+        setData(res.data);
+        setRate10kInput(savedRate10k.toFixed(2));
+        setSavedRateMsg(`Saved! Har 10,000 views par ab ₹${savedRate10k.toFixed(2)} milenge.`);
+        showToast('success', 'Rate Saved', `Har 10,000 views par ab ₹${savedRate10k.toFixed(2)} milenge.`);
+        if (onUpdate) onUpdate(res.data);
+      } else {
+        showToast('error', 'Failed', res.error || 'Could not save rate');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err.message || 'Failed to save rate');
     } finally {
       setSaving(false);
     }
@@ -358,12 +404,16 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-1.5 mt-1">
-                <div className="w-5 h-5 rounded-full overflow-hidden border border-purple-500/40 bg-slate-800 shrink-0 shadow-sm">
-                  <img 
-                    src={userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(userEmail || userId || 'creator')}`} 
-                    alt="DP" 
-                    className="w-full h-full object-cover" 
-                  />
+                <div className="w-5 h-5 rounded-full overflow-hidden border border-purple-500/40 bg-slate-800 shrink-0 shadow-sm flex items-center justify-center text-[10px] font-bold text-white">
+                  {userAvatar ? (
+                    <img 
+                      src={userAvatar} 
+                      alt="DP" 
+                      className="w-full h-full object-cover" 
+                    />
+                  ) : (
+                    (userName || 'C').charAt(0).toUpperCase()
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-300 font-mono font-semibold">
                   User ID: <span className="text-purple-300">{userId}</span>
@@ -397,8 +447,65 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
           </div>
         </div>
 
+        {/* Live Wallet Balance, Total Earnings & Views Summary RIGHT ON TOP */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {/* Card 1: Live Available Wallet Balance */}
+          <div className={`p-3.5 rounded-xl border space-y-1 transition-all ${
+            isMonetizationActive
+              ? 'bg-gradient-to-br from-emerald-950/60 via-slate-950 to-slate-900 border-emerald-500/40 shadow-md'
+              : 'bg-slate-950 border-slate-800 opacity-90'
+          }`}>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
+                <Wallet className="w-3.5 h-3.5" /> Live Wallet Balance
+              </span>
+              <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${
+                isMonetizationActive
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+              }`}>
+                {isMonetizationActive ? 'Ready' : 'Disabled'}
+              </span>
+            </div>
+            <div className="text-2xl font-black text-white font-mono tracking-tight flex items-center gap-0.5">
+              <IndianRupee className="w-5 h-5 text-emerald-400 shrink-0" />
+              <span>{currentWalletBalance.toFixed(2)}</span>
+            </div>
+            <p className="text-[10px] text-slate-400 truncate">
+              {data?.bankDetails?.upiId ? `UPI: ${data.bankDetails.upiId}` : 'Live Wallet Earning'}
+            </p>
+          </div>
+
+          {/* Card 2: Total Lifetime Earnings & 10k Rate */}
+          <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+            <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
+              <TrendingUp className="w-3.5 h-3.5 text-indigo-400" /> Total Earnings
+            </span>
+            <div className="text-2xl font-black text-indigo-300 font-mono tracking-tight flex items-center gap-0.5">
+              <IndianRupee className="w-5 h-5 text-indigo-400 shrink-0" />
+              <span>{(data?.totalEarnings ?? 0).toFixed(2)}</span>
+            </div>
+            <p className="text-[10px] text-cyan-300 font-mono truncate">
+              10k Views Rate: ₹{((Number(data?.rpm ?? 1)) * 10).toFixed(2)}
+            </p>
+          </div>
+
+          {/* Card 3: Monetized Views */}
+          <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+            <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400" /> Monetized Views
+            </span>
+            <div className="text-2xl font-black text-cyan-300 font-mono tracking-tight">
+              {data?.monetizedViews?.toLocaleString() || '0'}
+            </div>
+            <p className="text-[10px] text-slate-400 truncate">
+              Total Views: {data?.totalViews?.toLocaleString() || '0'}
+            </p>
+          </div>
+        </div>
+
         {/* Display Bank/UPI Details for Admin */}
-        {canControl && data?.bankDetails && (
+        {canControl && data?.bankDetails && (data.bankDetails.upiId || data.bankDetails.accountNumber) && (
           <div className="p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/20 text-xs">
             <h5 className="text-[10px] uppercase font-bold text-indigo-300 mb-1.5 flex items-center gap-1.5">
               <Building2 className="w-3 h-3" /> Registered Payment Details
@@ -412,260 +519,195 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
           </div>
         )}
 
-        {/* Action Buttons Row */}
+        {/* ONLY ONE Easy Hinglish Earning Kam/Jyada & 10,000 Views Rate Panel */}
         {canControl && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-            {/* Toggle Enable / Disable */}
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => handleToggleMonetization(!isMonetizationActive)}
-              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md active:scale-98 cursor-pointer ${
-                isMonetizationActive
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-950/50'
-                  : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/50'
-              }`}
-            >
-              {saving ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : isMonetizationActive ? (
-                <XCircle className="w-4 h-4" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4" />
+          <div className="space-y-3 pt-1">
+            {/* Box 1: Earning Kam / Jyada Karein */}
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-emerald-400">Earning Kam / Jyada Karein</h4>
+                <p className="text-xs text-slate-400">
+                  Button dabate hi upar Wallet Earning turant kam ya jyada hokar save ho jayegi.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[-100, -50, -10].map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    disabled={saving || currentWalletBalance <= 0}
+                    onClick={() => handleQuickAdjustBalance(amt)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-700/60 text-rose-200 text-xs font-bold font-mono cursor-pointer disabled:opacity-40 transition-colors"
+                  >
+                    -₹{Math.abs(amt)}
+                  </button>
+                ))}
+                {[10, 50, 100, 500].map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleQuickAdjustBalance(amt)}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-200 text-xs font-bold font-mono cursor-pointer disabled:opacity-40 transition-colors"
+                  >
+                    +₹{amt}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₹</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={customAdjustAmount}
+                  onChange={(e) => setCustomAdjustAmount(e.target.value)}
+                  placeholder="50"
+                  className="w-full pl-8 pr-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    const num = Math.abs(parseFloat(customAdjustAmount) || 0);
+                    if (num > 0) handleQuickAdjustBalance(num);
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs sm:text-sm transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : '+ Badhao'}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || currentWalletBalance <= 0}
+                  onClick={() => {
+                    const num = Math.abs(parseFloat(customAdjustAmount) || 0);
+                    if (num > 0) handleQuickAdjustBalance(-num);
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : '- Ghatao'}
+                </button>
+              </div>
+
+              {savedBalanceMsg && (
+                <div className="px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{savedBalanceMsg}</span>
+                </div>
               )}
-              <span>{saving ? 'Updating...' : isMonetizationActive ? 'Disable Monetization' : 'Enable Monetization'}</span>
-            </button>
+            </div>
 
-            {/* Withdraw Money from Masti Bash */}
-            <button
-              type="button"
-              onClick={() => {
-                setShowWithdrawDrawer(!showWithdrawDrawer);
-                if (!withdrawAmount && currentWalletBalance > 0) {
-                  setWithdrawAmount(String(currentWalletBalance));
-                }
-              }}
-              className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md shadow-emerald-950/30 active:scale-98 cursor-pointer"
-            >
-              <ArrowDownToLine className="w-4 h-4" />
-              <span>{showWithdrawDrawer ? 'Hide Withdrawal' : 'Withdraw Funds (₹)'}</span>
-            </button>
+            {/* Box 2: 10,000 Views Par Kitna Paisa Dena Hai (₹) */}
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-cyan-400">10,000 Views Par Kitna Paisa Dena Hai (₹)</h4>
+                <p className="text-xs text-slate-400">
+                  Abhi set hai: Har 10,000 views par user ko{' '}
+                  <strong className="text-cyan-300 font-mono">₹{((Number(data?.rpm ?? 1)) * 10).toFixed(2)}</strong> milenge.
+                </p>
+              </div>
 
-            {/* Adjust Rates & Balance */}
-            <button
-              type="button"
-              onClick={() => {
-                if (!showEditForm && data) {
-                  setEditBalance(String(data.walletBalance || 0));
-                  setEditEarnings(String(data.totalEarnings || 0));
-                  setEditRpm(String(data.rpm || '1.00'));
-                  setEditCpm(String(data.cpm || '1.00'));
-                  setEditUpiId(data.bankDetails?.upiId || '');
-                  setAutoCalc(!data.hasWalletOverride && !data.hasEarningsOverride);
-                }
-                setShowEditForm(!showEditForm);
-              }}
-              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all flex items-center justify-center gap-1.5 active:scale-98 cursor-pointer"
-            >
-              <Sliders className="w-3.5 h-3.5 text-indigo-400" />
-              <span>{showEditForm ? 'Hide Rates' : 'Adjust Rates'}</span>
-            </button>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₹</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={rate10kInput}
+                    onFocus={() => { isRateEditingRef.current = true; }}
+                    onChange={(e) => {
+                      isRateEditingRef.current = true;
+                      setRate10kInput(e.target.value);
+                    }}
+                    className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-sm focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSave10kRate()}
+                  className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{saving ? 'Saving...' : 'Save Rate'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[10, 50, 100, 200, 500, 1000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      isRateEditingRef.current = false;
+                      setRate10kInput(preset.toFixed(2));
+                      handleSave10kRate(preset);
+                    }}
+                    className={`px-3 py-1 rounded-xl border text-xs font-bold font-mono cursor-pointer transition-colors disabled:opacity-40 ${
+                      Math.round((Number(data?.rpm ?? 1)) * 10) === preset
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    ₹{preset}
+                  </button>
+                ))}
+              </div>
+
+              {savedRateMsg && (
+                <div className="px-3 py-1.5 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{savedRateMsg}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Toggle Enable / Disable */}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleToggleMonetization(!isMonetizationActive)}
+                className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md active:scale-98 cursor-pointer ${
+                  isMonetizationActive
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-950/50'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/50'
+                }`}
+              >
+                {saving ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : isMonetizationActive ? (
+                  <XCircle className="w-4 h-4" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>{saving ? 'Updating...' : isMonetizationActive ? 'Disable Monetization' : 'Enable Monetization'}</span>
+              </button>
+
+              {/* Withdraw Money from Masti Bash */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWithdrawDrawer(!showWithdrawDrawer);
+                  if (!withdrawAmount && currentWalletBalance > 0) {
+                    setWithdrawAmount(String(currentWalletBalance));
+                  }
+                }}
+                className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md shadow-emerald-950/30 active:scale-98 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                <span>{showWithdrawDrawer ? 'Hide Withdrawal' : 'Withdraw Funds (₹)'}</span>
+              </button>
+            </div>
           </div>
         )}
-      </div>
-
-      {/* ---------------- ADMIN CUSTOM ADJUSTER DRAWER ---------------- */}
-      {showEditForm && canControl && (
-        <form onSubmit={handleSaveCustomSettings} className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 space-y-3.5 animate-in fade-in duration-150">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Sliders className="w-4 h-4 text-indigo-400" />
-              <span>Admin Monetization Controls & Rates Adjuster</span>
-            </h4>
-            <span className="text-[10px] text-slate-400">Direct Live Sync</span>
-          </div>
-
-          {/* Toggle Calculation Mode */}
-          <div className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-500/20 flex items-center justify-between text-xs gap-4">
-            <div className="flex flex-col gap-0.5">
-              <span className="font-semibold text-slate-200">View-Based Auto Earnings (हज़ार व्यूज़ का पैसा)</span>
-              <span className="text-[10px] text-slate-400">इसे चालू रखें ताकि यूज़र्स की कमाई व्यूज़ और RPM के हिसाब से खुद-ब-खुद बढ़े।</span>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer shrink-0">
-              <input 
-                type="checkbox" 
-                checked={autoCalc} 
-                onChange={(e) => setAutoCalc(e.target.checked)} 
-                className="sr-only peer"
-              />
-              <div className="w-9 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-300 after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-600 peer-checked:after:bg-white peer-checked:after:border-white"></div>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                Wallet Balance (₹)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                disabled={autoCalc}
-                value={autoCalc ? (data?.walletBalance ?? 0).toFixed(2) : editBalance}
-                onChange={(e) => setEditBalance(e.target.value)}
-                className={`w-full px-2.5 py-1.5 border rounded-lg font-mono text-xs focus:outline-none ${
-                  autoCalc 
-                    ? 'bg-slate-950/80 border-slate-800 text-slate-500 cursor-not-allowed opacity-60' 
-                    : 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
-                }`}
-              />
-            </div>
-
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                Total Earnings (₹)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                disabled={autoCalc}
-                value={autoCalc ? (data?.totalEarnings ?? 0).toFixed(2) : editEarnings}
-                onChange={(e) => setEditEarnings(e.target.value)}
-                className={`w-full px-2.5 py-1.5 border rounded-lg font-mono text-xs focus:outline-none ${
-                  autoCalc 
-                    ? 'bg-slate-950/80 border-slate-800 text-slate-500 cursor-not-allowed opacity-60' 
-                    : 'bg-slate-900 border-slate-700 text-white focus:border-indigo-500'
-                }`}
-              />
-            </div>
-
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                RPM (₹/1k views)
-              </label>
-              <input
-                type="number"
-                step="0.05"
-                value={editRpm}
-                onChange={(e) => setEditRpm(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <div>
-              <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-                CPM (₹/1k ad views)
-              </label>
-              <input
-                type="number"
-                step="0.05"
-                value={editCpm}
-                onChange={(e) => setEditCpm(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-          </div>
-
-          {autoCalc && (
-            <div className="text-[10px] text-indigo-400 italic font-medium">
-              * Auto-calculated using {data?.monetizedViews ?? 0} views at ₹{editRpm}/1K views.
-            </div>
-          )}
-
-          <div>
-            <label className="text-[10px] uppercase font-bold text-slate-400 block mb-1">
-              Registered UPI ID (e.g. name@oksbi)
-            </label>
-            <input
-              type="text"
-              value={editUpiId}
-              onChange={(e) => setEditUpiId(e.target.value)}
-              className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-xs focus:outline-none focus:border-indigo-500"
-              placeholder="creator@oksbi"
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setShowEditForm(false)}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save Monetize Settings'}</span>
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* ---------------- REAL-TIME BENTO METRICS ---------------- */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        {/* Card 1: Live Available Wallet Balance */}
-        <div className={`p-4 rounded-xl border space-y-1.5 transition-all ${
-          isMonetizationActive
-            ? 'bg-gradient-to-br from-emerald-950/50 via-slate-950 to-slate-900 border-emerald-500/40 shadow-md'
-            : 'bg-slate-950 border-slate-800 opacity-85'
-        }`}>
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-              <Wallet className="w-3.5 h-3.5" /> Live Wallet Balance
-            </span>
-            <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${
-              isMonetizationActive
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-            }`}>
-              {isMonetizationActive ? 'Ready to Withdraw' : 'Locked'}
-            </span>
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-white font-mono tracking-tight flex items-center gap-0.5">
-            <IndianRupee className="w-6 h-6 text-emerald-400 shrink-0" />
-            <span>{currentWalletBalance.toFixed(2)}</span>
-          </div>
-          <p className="text-[10px] text-slate-400 truncate">
-            {data?.bankDetails?.upiId ? `Registered UPI: ${data.bankDetails.upiId}` : 'Instant UPI Payouts Supported'}
-          </p>
-        </div>
-
-        {/* Card 2: Total Lifetime Earnings */}
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5 text-indigo-400" /> Total Earnings
-            </span>
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-indigo-300 font-mono tracking-tight flex items-center gap-0.5">
-            <IndianRupee className="w-6 h-6 text-indigo-400 shrink-0" />
-            <span>{(data?.totalEarnings ?? 0).toFixed(2)}</span>
-          </div>
-          <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
-            <span>RPM: ₹{data?.rpm || '1.00'}/1k</span>
-            <span>•</span>
-            <span>CPM: ₹{data?.cpm || '1.00'}</span>
-          </div>
-        </div>
-
-        {/* Card 3: Monetized Views */}
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" /> Monetized Views
-            </span>
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-cyan-300 font-mono tracking-tight">
-            {data?.monetizedViews?.toLocaleString() || '0'}
-          </div>
-          <p className="text-[10px] text-slate-400 truncate">
-            Total Views: {data?.totalViews?.toLocaleString() || '0'} (85% Monetized)
-          </p>
-        </div>
       </div>
 
       {/* ---------------- WITHDRAW FUNDS DRAWER / FORM ---------------- */}

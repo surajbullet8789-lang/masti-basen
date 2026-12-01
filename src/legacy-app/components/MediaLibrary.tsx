@@ -57,7 +57,8 @@ import {
   Link as LinkIcon,
   Headphones,
   Wallet,
-  IndianRupee
+  IndianRupee,
+  RefreshCw
 } from 'lucide-react';
 
 interface MediaLibraryProps {
@@ -125,6 +126,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   const [creatorsList, setCreatorsList] = useState<CreatorProfileItem[]>([]);
   const [loadingCreators, setLoadingCreators] = useState(false);
   const [selectedCreatorDetail, setSelectedCreatorDetail] = useState<CreatorProfileItem | null>(null);
+  const [loadingCreatorLive, setLoadingCreatorLive] = useState(false);
   const [creatorViewMode, setCreatorViewMode] = useState<'compact' | 'cards'>('compact');
 
   // User Folders Fullscreen Directory Modal state
@@ -197,10 +199,86 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
       .catch((e: any) => console.warn('Could not fetch folders:', e?.message));
   };
 
+  const refreshCreatorDetailLive = async (identifier: string) => {
+    if (!identifier) return;
+    setLoadingCreatorLive(true);
+    try {
+      const res = await api.getUserSyncedProfile(encodeURIComponent(identifier));
+      if (res?.success && res.data?.user) {
+        const u = res.data.user;
+        const mon = res.data.monetization;
+        setSelectedCreatorDetail((prev) => {
+          if (!prev || (prev.id !== identifier && prev.id !== u.id && prev.email !== u.email)) return prev;
+          return {
+            ...prev,
+            id: u.id || prev.id,
+            name: u.name || prev.name,
+            username: u.username || (u.email ? u.email.split('@')[0] : prev.username),
+            email: u.email || prev.email,
+            avatarUrl: u.avatarUrl ?? prev.avatarUrl ?? '',
+            bio: u.bio ?? '',
+            socialLinks: u.socialLinks || {},
+            followersCount: u.followersCount ?? 0,
+            followingCount: u.followingCount ?? 0,
+            postsCount: u.postsCount ?? u.mediaCount ?? u.totalUploads ?? 0,
+            mediaCount: u.mediaCount ?? u.postsCount ?? u.totalUploads ?? 0,
+            likesCount: u.totalLikesReceived ?? prev.likesCount ?? 0,
+            commentsCount: u.totalCommentsReceived ?? prev.commentsCount ?? 0,
+            sharesCount: u.totalSharesReceived ?? prev.sharesCount ?? 0,
+            savesCount: u.totalSavesReceived ?? prev.savesCount ?? 0,
+            isVerified: u.isVerified !== undefined ? Boolean(u.isVerified) : prev.isVerified,
+            monetization: mon || prev.monetization,
+          };
+        });
+        setCreatorsList((prev) =>
+          prev.map((c) =>
+            c.id === u.id || c.id === identifier
+              ? {
+                  ...c,
+                  name: u.name || c.name,
+                  avatarUrl: u.avatarUrl ?? c.avatarUrl ?? '',
+                  bio: u.bio ?? '',
+                  socialLinks: u.socialLinks || {},
+                  followersCount: u.followersCount ?? 0,
+                  followingCount: u.followingCount ?? 0,
+                  postsCount: u.postsCount ?? u.mediaCount ?? c.postsCount,
+                  mediaCount: u.mediaCount ?? u.postsCount ?? c.mediaCount,
+                  likesCount: u.totalLikesReceived ?? c.likesCount,
+                  commentsCount: u.totalCommentsReceived ?? c.commentsCount,
+                  sharesCount: u.totalSharesReceived ?? c.sharesCount,
+                  savesCount: u.totalSavesReceived ?? c.savesCount,
+                  isVerified: u.isVerified !== undefined ? Boolean(u.isVerified) : c.isVerified,
+                  monetization: mon || c.monetization,
+                }
+              : c
+          )
+        );
+      }
+    } catch (err) {
+      console.warn('Could not refresh live creator profile:', err);
+    } finally {
+      setLoadingCreatorLive(false);
+    }
+  };
+
+  const openCreatorDetail = (creator: CreatorProfileItem) => {
+    setSelectedCreatorDetail(creator);
+    refreshCreatorDetailLive(creator.id || creator.email);
+  };
+
   useEffect(() => {
     fetchCreators();
     fetchFolders();
   }, []);
+
+  useEffect(() => {
+    if (!selectedCreatorDetail?.id) return;
+    const id = selectedCreatorDetail.id;
+    const timer = setInterval(() => {
+      refreshCreatorDetailLive(id);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [selectedCreatorDetail?.id]);
 
   useEffect(() => {
     fetchFolders();
@@ -311,6 +389,14 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
           }
           return next;
         });
+        if (typeof res.data.followersCount === 'number') {
+          setCreatorsList((prev) =>
+            prev.map((c) => (c.id === creatorId ? { ...c, followersCount: res.data.followersCount } : c))
+          );
+          setSelectedCreatorDetail((prev) =>
+            prev && prev.id === creatorId ? { ...prev, followersCount: res.data.followersCount } : prev
+          );
+        }
         showToast(
           'success',
           res.data.isFollowing ? `Following ${creatorName}` : `Unfollowed ${creatorName}`,
@@ -919,24 +1005,31 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </div>
 
               {filteredCreators.map((creator) => {
-                const creatorMediaCount = media.filter(m => m.userId === creator.id || (creator.email && m.userEmail === creator.email)).length || creator.mediaCount || 0;
-                const isMonetized = creator.monetization?.isEnabled !== false && creator.monetization?.monetizationStatus !== 'disabled';
-                const walletBalance = creator.monetization?.walletBalance ?? 152.91;
+                const creatorMediaCount = creator.postsCount ?? creator.mediaCount ?? media.filter(m => m.userId === creator.id || (creator.email && m.userEmail === creator.email)).length ?? 0;
+                const monStatus = String(creator.monetization?.monetizationStatus || '').toLowerCase();
+                const isMonetized = creator.monetization?.isEnabled === true || monStatus === 'active' || monStatus === 'approved';
+                const walletBalance = creator.monetization?.walletBalance ?? 0;
 
                 return (
                   <div
                     key={creator.id}
-                    onClick={() => setSelectedCreatorDetail(creator)}
+                    onClick={() => openCreatorDetail(creator)}
                     className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/50 transition-colors cursor-pointer group select-none"
                   >
                     {/* User Identity & ID Tag */}
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <img
-                        src={creator.avatarUrl}
-                        alt={creator.name}
-                        className="w-8 h-8 rounded-lg object-cover bg-slate-800 border border-purple-500/30 shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
+                      {creator.avatarUrl ? (
+                        <img
+                          src={creator.avatarUrl}
+                          alt={creator.name}
+                          className="w-8 h-8 rounded-lg object-cover bg-slate-800 border border-purple-500/30 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-600 to-indigo-700 border border-purple-500/30 flex items-center justify-center text-white font-bold text-xs shrink-0">
+                          {(creator.name || 'U').charAt(0).toUpperCase()}
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-bold text-white truncate max-w-[160px]">
@@ -993,7 +1086,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedCreatorDetail(creator);
+                          openCreatorDetail(creator);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-purple-950/80 hover:bg-purple-900 text-purple-300 border border-purple-800/50 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                       >
@@ -1008,24 +1101,30 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredCreators.map((creator) => {
                 const isFollowed = followingUserIds.has(creator.id) || (creator.email && followingUserIds.has(creator.email));
-                const creatorMediaCount = media.filter(m => m.userId === creator.id || (creator.email && m.userEmail === creator.email)).length || creator.mediaCount || 0;
+                const creatorMediaCount = creator.postsCount ?? creator.mediaCount ?? media.filter(m => m.userId === creator.id || (creator.email && m.userEmail === creator.email)).length ?? 0;
 
                 return (
                   <div
                     key={creator.id}
-                    onClick={() => setSelectedCreatorDetail(creator)}
+                    onClick={() => openCreatorDetail(creator)}
                     className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-purple-500/50 transition-all duration-200 hover:shadow-xl hover:shadow-purple-950/20 cursor-pointer flex flex-col justify-between space-y-4 group"
                   >
                     <div>
                       {/* Top Row: Avatar & Badges */}
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={creator.avatarUrl}
-                            alt={creator.name}
-                            className="w-14 h-14 rounded-2xl border-2 border-purple-500/40 object-cover bg-slate-800 group-hover:scale-105 transition-transform"
-                            referrerPolicy="no-referrer"
-                          />
+                          {creator.avatarUrl ? (
+                            <img
+                              src={creator.avatarUrl}
+                              alt={creator.name}
+                              className="w-14 h-14 rounded-2xl border-2 border-purple-500/40 object-cover bg-slate-800 group-hover:scale-105 transition-transform"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-14 h-14 rounded-2xl border-2 border-purple-500/40 bg-gradient-to-br from-purple-600 to-indigo-700 flex items-center justify-center text-white font-bold text-lg shrink-0">
+                              {(creator.name || 'U').charAt(0).toUpperCase()}
+                            </div>
+                          )}
                           <div className="min-w-0">
                             <h4 className="text-sm font-bold text-white flex items-center gap-1.5 leading-tight truncate">
                               {creator.name}
@@ -1065,8 +1164,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       </div>
 
                       {/* Bio */}
-                      <p className="text-xs text-slate-300 mt-3 line-clamp-2 leading-relaxed">
-                        {creator.bio || 'Masti Video Creator & Content Contributor'}
+                      <p className={`text-xs mt-3 line-clamp-2 leading-relaxed ${creator.bio ? 'text-slate-300' : 'text-slate-500 italic'}`}>
+                        {creator.bio || 'No bio added yet'}
                       </p>
 
                       {/* User ID and Email Box */}
@@ -1084,20 +1183,26 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       </div>
 
                       {/* Monetization Status Pill */}
-                      <div className="mt-2.5 flex items-center justify-between p-2 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
-                        <span className="text-slate-400 font-medium flex items-center gap-1">
-                          <IndianRupee className="w-3 h-3 text-emerald-400" /> Monetization
-                        </span>
-                        {creator.monetization?.isEnabled === false ? (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold">
-                            Disabled
-                          </span>
-                        ) : (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
-                            ₹{(creator.monetization?.walletBalance ?? 152.91).toFixed(2)} • Active
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const monStatus = String(creator.monetization?.monetizationStatus || '').toLowerCase();
+                        const isMonetized = creator.monetization?.isEnabled === true || monStatus === 'active' || monStatus === 'approved';
+                        return (
+                          <div className="mt-2.5 flex items-center justify-between p-2 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
+                            <span className="text-slate-400 font-medium flex items-center gap-1">
+                              <IndianRupee className="w-3 h-3 text-emerald-400" /> Monetization
+                            </span>
+                            {!isMonetized ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold">
+                                Disabled
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
+                                ₹{(creator.monetization?.walletBalance ?? 0).toFixed(2)} • Active
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Stats Matrix */}
@@ -1307,26 +1412,26 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         if (creatorMatch) {
-                          setSelectedCreatorDetail(creatorMatch);
+                          openCreatorDetail(creatorMatch);
                         } else {
                           const creatorItems = media.filter(m => m.userId === item.userId || (item.userEmail && m.userEmail === item.userEmail));
-                          setSelectedCreatorDetail({
+                          openCreatorDetail({
                             id: item.userId || 'usr_creator',
                             name: creatorDisplayName,
                             username: (item.userName || 'creator').toLowerCase().replace(/[^a-z0-9_]/g, ''),
                             email: item.userEmail || '',
                             role: 'user',
-                            avatarUrl: item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(item.userEmail || item.userId || 'user')}`,
+                            avatarUrl: item.userAvatar || '',
                             followersCount: 0,
                             followingCount: 0,
-                            postsCount: creatorItems.length || 1,
-                            mediaCount: creatorItems.length || 1,
+                            postsCount: creatorItems.length,
+                            mediaCount: creatorItems.length,
                             likesCount: creatorItems.reduce((sum, m) => sum + (likesCounts[m.id] ?? m.likesCount ?? 0), 0),
                             commentsCount: creatorItems.reduce((sum, m) => sum + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0),
                             sharesCount: creatorItems.reduce((sum, m) => sum + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0),
                             savesCount: creatorItems.reduce((sum, m) => sum + (savesCounts[m.id] ?? m.savesCount ?? 0), 0),
                             badge: 'Creator',
-                            bio: 'Masti Video Creator & Content Contributor 🎥✨'
+                            bio: ''
                           });
                         }
                       }}
@@ -1335,15 +1440,18 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative shrink-0">
-                          <img
-                            src={item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(item.userEmail || item.userId || 'user')}`}
-                            alt="Creator DP"
-                            className="w-9 h-9 rounded-full object-cover border-2 border-purple-500/60 shadow-md bg-slate-800 group-hover/creator:scale-105 transition-transform"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(item.userId || 'user')}`;
-                            }}
-                          />
+                          {(creatorMatch?.avatarUrl || item.userAvatar) ? (
+                            <img
+                              src={creatorMatch?.avatarUrl || item.userAvatar}
+                              alt="Creator DP"
+                              className="w-9 h-9 rounded-full object-cover border-2 border-purple-500/60 shadow-md bg-slate-800 group-hover/creator:scale-105 transition-transform"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-purple-600 to-indigo-700 border-2 border-purple-500/60 flex items-center justify-center text-white font-bold text-xs shadow-md">
+                              {(creatorDisplayName || 'U').charAt(0).toUpperCase()}
+                            </div>
+                          )}
                           <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-slate-950" title="Active" />
                         </div>
                         <div className="flex flex-col min-w-0">
@@ -1911,17 +2019,33 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
       {selectedCreatorDetail && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[200] flex flex-col bg-slate-950 text-slate-100 h-[100dvh] w-[100dvw] overflow-hidden animate-in fade-in duration-150">
           <div className="h-14 sm:h-16 px-4 sm:px-6 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between shrink-0 z-10">
-            <div className="flex items-center gap-2.5">
-              <Users className="w-5 h-5 text-purple-400" />
-              <h3 className="text-sm sm:text-base font-bold text-white">Masti Creator Profile Details</h3>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Users className="w-5 h-5 text-purple-400 shrink-0" />
+              <h3 className="text-sm sm:text-base font-bold text-white truncate">Masti Creator Profile Details</h3>
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                LIVE
+              </span>
             </div>
-            <button
-              onClick={() => setSelectedCreatorDetail(null)}
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              aria-label="Close"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => refreshCreatorDetailLive(selectedCreatorDetail.id || selectedCreatorDetail.email)}
+                disabled={loadingCreatorLive}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                title="Refresh Live Profile Counts"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingCreatorLive ? 'animate-spin text-purple-400' : ''}`} />
+                <span className="hidden sm:inline">Live Sync</span>
+              </button>
+              <button
+                onClick={() => setSelectedCreatorDetail(null)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
           <div className="flex-1 overflow-y-auto p-4 sm:p-6">
             <div className="max-w-4xl mx-auto w-full space-y-4 sm:space-y-5 pb-6">
@@ -2006,8 +2130,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             {/* Bio */}
             <div className="p-3 sm:p-3.5 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[10px] uppercase font-bold text-slate-500 block mb-1">Creator Bio</span>
-              <p className="text-xs text-slate-200 leading-relaxed">
-                {selectedCreatorDetail.bio || 'Masti Video Creator & Content Contributor.'}
+              <p className={`text-xs leading-relaxed ${selectedCreatorDetail.bio ? 'text-slate-200' : 'text-slate-500 italic'}`}>
+                {selectedCreatorDetail.bio || 'No bio added yet'}
               </p>
             </div>
 
@@ -2023,14 +2147,14 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               </div>
             </div>
 
-            {/* Creator Stats Summary: Posts, Followers, Following, Likes, Comments, Shares, Saves */}
+            {/* Creator Stats Summary: Live Real Counts */}
             {(() => {
               const creatorItems = media.filter(m => m.userId === selectedCreatorDetail.id || (selectedCreatorDetail.email && m.userEmail?.toLowerCase() === selectedCreatorDetail.email.toLowerCase()));
-              const posts = selectedCreatorDetail.postsCount ?? (creatorItems.length || selectedCreatorDetail.mediaCount || 0);
-              const likes = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (likesCounts[m.id] ?? m.likesCount ?? 0), 0) : (selectedCreatorDetail.likesCount || 0);
-              const comments = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0) : (selectedCreatorDetail.commentsCount || 0);
-              const shares = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0) : (selectedCreatorDetail.sharesCount || 0);
-              const saves = creatorItems.length > 0 ? creatorItems.reduce((s, m) => s + (savesCounts[m.id] ?? m.savesCount ?? 0), 0) : (selectedCreatorDetail.savesCount || 0);
+              const posts = selectedCreatorDetail.postsCount ?? selectedCreatorDetail.mediaCount ?? creatorItems.length ?? 0;
+              const likes = selectedCreatorDetail.likesCount ?? creatorItems.reduce((s, m) => s + (likesCounts[m.id] ?? m.likesCount ?? 0), 0);
+              const comments = selectedCreatorDetail.commentsCount ?? creatorItems.reduce((s, m) => s + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0);
+              const shares = selectedCreatorDetail.sharesCount ?? creatorItems.reduce((s, m) => s + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0);
+              const saves = selectedCreatorDetail.savesCount ?? creatorItems.reduce((s, m) => s + (savesCounts[m.id] ?? m.savesCount ?? 0), 0);
               return (
                 <div className="space-y-2">
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -2122,44 +2246,46 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               />
             </div>
 
-            {/* Social Links */}
-            {selectedCreatorDetail.socialLinks && (
-              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">Social Media Links</span>
-                <div className="flex flex-wrap gap-2">
-                  {selectedCreatorDetail.socialLinks.instagram && (
-                    <a
-                      href={selectedCreatorDetail.socialLinks.instagram}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-pink-950/60 text-pink-300 border border-pink-800/40 text-xs font-semibold hover:bg-pink-900/60 transition-colors"
-                    >
-                      Instagram
-                    </a>
-                  )}
-                  {selectedCreatorDetail.socialLinks.youtube && (
-                    <a
-                      href={selectedCreatorDetail.socialLinks.youtube}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-rose-950/60 text-rose-300 border border-rose-800/40 text-xs font-semibold hover:bg-rose-900/60 transition-colors"
-                    >
-                      YouTube
-                    </a>
-                  )}
-                  {selectedCreatorDetail.socialLinks.website && (
-                    <a
-                      href={selectedCreatorDetail.socialLinks.website}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-indigo-950/60 text-indigo-300 border border-indigo-800/40 text-xs font-semibold hover:bg-indigo-900/60 transition-colors"
-                    >
-                      Website
-                    </a>
+            {/* Real Social Links */}
+            {(() => {
+              const links = selectedCreatorDetail.socialLinks || {};
+              const entries = [
+                { key: 'instagram', label: 'Instagram', url: links.instagram, cls: 'bg-pink-950/60 text-pink-300 border-pink-800/40 hover:bg-pink-900/60' },
+                { key: 'youtube', label: 'YouTube', url: links.youtube, cls: 'bg-rose-950/60 text-rose-300 border-rose-800/40 hover:bg-rose-900/60' },
+                { key: 'facebook', label: 'Facebook', url: links.facebook, cls: 'bg-blue-950/60 text-blue-300 border-blue-800/40 hover:bg-blue-900/60' },
+                { key: 'twitter', label: 'X / Twitter', url: links.twitter, cls: 'bg-sky-950/60 text-sky-300 border-sky-800/40 hover:bg-sky-900/60' },
+                { key: 'whatsapp', label: 'WhatsApp', url: links.whatsapp, cls: 'bg-emerald-950/60 text-emerald-300 border-emerald-800/40 hover:bg-emerald-900/60' },
+                { key: 'telegram', label: 'Telegram', url: links.telegram, cls: 'bg-cyan-950/60 text-cyan-300 border-cyan-800/40 hover:bg-cyan-900/60' },
+                { key: 'website', label: 'Website', url: links.website, cls: 'bg-indigo-950/60 text-indigo-300 border-indigo-800/40 hover:bg-indigo-900/60' },
+              ].filter((item) => Boolean(item.url && String(item.url).trim()));
+
+              return (
+                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                  <span className="text-[10px] uppercase font-bold text-slate-500 block">Social Media Links</span>
+                  {entries.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {entries.map((item) => {
+                        const raw = String(item.url).trim();
+                        const href = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw.replace(/^@/, '')}`;
+                        return (
+                          <a
+                            key={item.key}
+                            href={href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${item.cls}`}
+                          >
+                            {item.label}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 italic">No social links added yet</p>
                   )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Action Bar */}
             <div className="flex items-center justify-between pt-2">

@@ -130,7 +130,6 @@ export const WithdrawalRequests: React.FC = () => {
   };
 
   const handleDeletePayout = async (id: string) => {
-    if (!window.confirm('Kya aap is withdrawal request ko delete karna chahte hain?')) return;
     try {
       const res = await api.deletePayoutRequest(id);
       if (res.success) {

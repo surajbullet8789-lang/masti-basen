@@ -832,7 +832,9 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                 {/* Bio */}
                 <div className="mt-3 text-xs text-slate-300 bg-slate-950/60 p-2.5 rounded-xl border border-slate-800/80 leading-relaxed">
                   <span className="text-[10px] uppercase font-bold text-slate-500 block mb-0.5">Creator Bio</span>
-                  <p>{activeUser.bio || 'Masti Video Creator & Content Contributor on Masti Platform.'}</p>
+                  <p className={activeUser.bio ? 'text-slate-200' : 'text-slate-500 italic'}>
+                    {activeUser.bio || 'No bio added yet'}
+                  </p>
                 </div>
 
                 {/* Numeric Stats */}
