@@ -8,7 +8,8 @@ const apiFetch = (input: string, init?: RequestInit) => {
   const customInit = init ? { ...init } : {};
   const headers = new Headers(customInit.headers || {});
   if (!headers.has('x-api-key')) {
-    headers.set('x-api-key', localStorage.getItem('mb_api_key') || DEFAULT_MASTI_API_KEY);
+    const savedApiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
+    headers.set('x-api-key', savedApiKey || DEFAULT_MASTI_API_KEY);
   }
   customInit.headers = headers;
   return fetch(apiUrl(input), customInit);
@@ -24,8 +25,8 @@ const parseSafeJson = async (res: Response) => {
 };
 
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('mb_token');
-  const apiKey = localStorage.getItem('mb_api_key') || DEFAULT_MASTI_API_KEY;
+  const token = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
+  const apiKey = (typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null) || DEFAULT_MASTI_API_KEY;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-api-key': apiKey
@@ -118,8 +119,8 @@ export const api = {
       }
 
       const xhr = new XMLHttpRequest();
-      const token = localStorage.getItem('mb_token');
-      const apiKey = localStorage.getItem('mb_api_key') || DEFAULT_MASTI_API_KEY;
+      const token = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
+      const apiKey = (typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null) || DEFAULT_MASTI_API_KEY;
 
       xhr.open('POST', apiUrl('/api/v1/media/upload'));
       xhr.setRequestHeader('x-api-key', apiKey);
@@ -225,7 +226,7 @@ export const api = {
   },
 
   setMediaPoster: async (id: string, poster: File | string | null) => {
-    const token = localStorage.getItem('mb_token') || sessionStorage.getItem('mb_token');
+    const token = typeof window !== 'undefined' ? (localStorage.getItem('mb_token') || sessionStorage.getItem('mb_token')) : null;
     try {
       if (poster instanceof File) {
         const formData = new FormData();
@@ -643,15 +644,18 @@ export const api = {
   updateMonetizationControl: async (identifier: string, data: {
     isEnabled?: boolean;
     monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
-    walletBalance?: number;
-    totalEarnings?: number;
+    walletBalance?: number | null;
+    totalEarnings?: number | null;
+    walletDelta?: number;
+    earningsDelta?: number;
     rpm?: number;
+    ratePer10kViews?: number;
     cpm?: number;
     upiId?: string;
     accountHolderName?: string;
     note?: string;
   }) => {
-    const res = await apiFetch(`/api/v1/social/monetization/control/${identifier}`, {
+    const res = await apiFetch(`/api/v1/social/monetization/control/${encodeURIComponent(identifier)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -662,7 +666,17 @@ export const api = {
     return res.json();
   },
 
-  requestPayout: async (data: { userId: string; amount: number; method?: string; accountInfo: string }) => {
+  requestPayout: async (data: {
+    userId: string;
+    amount: number;
+    method?: string;
+    accountInfo?: string;
+    accountHolderName?: string;
+    bankName?: string;
+    accountNumber?: string;
+    ifsc?: string;
+    upiId?: string;
+  }) => {
     const res = await apiFetch('/api/v1/social/monetization/payout', {
       method: 'POST',
       headers: {
@@ -715,7 +729,7 @@ export const api = {
   },
 
   updateUserAvatar: async (userId: string, avatarUrl: string) => {
-    const res = await apiFetch(`/api/admin/users/${userId}/avatar`, {
+    const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/avatar`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -723,24 +737,56 @@ export const api = {
       },
       body: JSON.stringify({ avatarUrl })
     });
-    return res.json();
+    return parseSafeJson(res);
+  },
+
+  updateUserIdentity: async (
+    userId: string,
+    payload: { newUserId?: string; name?: string; username?: string; avatarUrl?: string; bio?: string }
+  ) => {
+    const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/identity`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
+  },
+
+  updateOwnProfile: async (payload: { name?: string; username?: string; avatarUrl?: string; bio?: string }) => {
+    const res = await apiFetch('/api/videos/social/profile/me', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
   },
 
   getAdMobConfig: async () => {
     const res = await apiFetch('/api/videos/admob');
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateAdMobConfig: async (config: Partial<any>) => {
+    const freq = Math.max(1, Math.floor(Number(config?.adFrequency ?? config?.reelsAdFrequency ?? 4) || 4));
     const res = await apiFetch('/api/videos/admob', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders()
       },
-      body: JSON.stringify(config)
+      body: JSON.stringify({
+        ...config,
+        adFrequency: freq,
+        reelsAdFrequency: freq,
+      })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getPromotionRequests: async () => {
@@ -769,14 +815,45 @@ export const api = {
     return res.json();
   },
 
-  updatePayoutStatus: async (id: string, status: 'completed' | 'rejected', transactionRef?: string) => {
+  updatePayoutStatus: async (id: string, status: 'completed' | 'rejected', transactionRef?: string, message?: string) => {
     const res = await apiFetch(`/api/admin/payouts/${id}/status`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders()
       },
-      body: JSON.stringify({ status, transactionRef })
+      body: JSON.stringify({ status, transactionRef, message, reason: message })
+    });
+    return res.json();
+  },
+
+  deletePayoutRequest: async (id: string) => {
+    const res = await apiFetch(`/api/admin/payouts/${id}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    return res.json();
+  },
+
+  bulkDeletePayoutRequests: async (ids: string[]) => {
+    const res = await apiFetch('/api/admin/payouts/bulk-delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ ids })
+    });
+    return res.json();
+  },
+
+  createExamplePayoutRequest: async () => {
+    const res = await apiFetch('/api/admin/payouts/example', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      }
     });
     return res.json();
   }
