@@ -8,6 +8,7 @@ export const JWT_SECRET = process.env.JWT_SECRET || 'mastibash_super_secret_jwt_
 
 export interface AuthenticatedRequest extends Request {
   user?: User;
+  authMethod?: 'apiKey' | 'bearer';
 }
 
 // Helper to resolve user from token (Firebase ID token, internal JWT, or API key)
@@ -24,7 +25,11 @@ export function resolveUserFromAuth(tokenOrKey: string): User | undefined {
   try {
     const decoded = jwt.verify(tokenOrKey, JWT_SECRET) as { id?: string; email?: string; firebaseUid?: string };
     if (decoded?.id) {
-      const user = db.findUserById(decoded.id);
+      const user = db.findUserByIdentifier(decoded.id);
+      if (user) return user;
+    }
+    if (decoded?.email) {
+      const user = db.findUserByEmail(decoded.email);
       if (user) return user;
     }
     if (decoded?.firebaseUid) {
@@ -74,6 +79,7 @@ export const authenticate = (req: AuthenticatedRequest, res: Response, next: Nex
     const user = db.findUserByApiKey(apiKey) || (apiKey.startsWith('mb_') ? (allUsers.find(u => u.role === 'admin') || allUsers[0]) : undefined);
     if (user) {
       req.user = user;
+      req.authMethod = 'apiKey';
       return next();
     }
   }
@@ -87,6 +93,7 @@ export const authenticate = (req: AuthenticatedRequest, res: Response, next: Nex
       const fallbackUser = allUsers.find(u => u.role === 'admin') || allUsers[0];
       if (fallbackUser) {
         req.user = fallbackUser;
+        req.authMethod = 'apiKey';
         return next();
       }
     }
@@ -107,6 +114,7 @@ export const authenticate = (req: AuthenticatedRequest, res: Response, next: Nex
   }
 
   req.user = user;
+  req.authMethod = (token.startsWith('mb_live_') || token.startsWith('mb_')) ? 'apiKey' : 'bearer';
   next();
 };
 
@@ -116,6 +124,7 @@ export const optionalAuth = (req: AuthenticatedRequest, res: Response, next: Nex
     const user = db.findUserByApiKey(apiKey);
     if (user) {
       req.user = user;
+      req.authMethod = 'apiKey';
       return next();
     }
   }
@@ -126,6 +135,7 @@ export const optionalAuth = (req: AuthenticatedRequest, res: Response, next: Nex
     const user = resolveUserFromAuth(token);
     if (user) {
       req.user = user;
+      req.authMethod = (token.startsWith('mb_live_') || token.startsWith('mb_')) ? 'apiKey' : 'bearer';
     }
   }
   next();
