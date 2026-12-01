@@ -50,29 +50,34 @@ export interface MediaFilterParams {
 export const api = {
   generateQualities: async (media: MediaFile, source?: Blob, onProgress?: (progress: { quality: string; percent: number }) => void) => {
     const { encodeVideoQualities } = await import('./videoEncoding');
+    const latestRes = await api.getMediaById(media.id).catch(() => null);
+    const activeMedia = latestRes?.success && latestRes.data ? latestRes.data : media;
     const original = source || await (async () => {
-      const response = await apiFetch(`/api/v1/media/stream/${media.id}?quality=auto`);
+      const response = await apiFetch(`/api/v1/media/stream/${activeMedia.id}?quality=auto`);
       if (!response.ok) throw new Error('Original video download nahi hua.');
       return response.blob();
     })();
+    if (!original || original.size < 100) {
+      throw new Error('Original video file khali ya available nahi hai.');
+    }
     try {
       const result = await encodeVideoQualities(original, async (quality, blob) => {
         const form = new FormData();
-        form.append('file', blob, `${media.id}_${quality}.mp4`);
+        form.append('file', blob, `${activeMedia.id}_${quality}.mp4`);
         const headers = getAuthHeaders();
         delete headers['Content-Type'];
-        const response = await apiFetch(`/api/v1/media/${media.id}/quality/${quality}`, { method: 'POST', headers, body: form });
+        const response = await apiFetch(`/api/v1/media/${activeMedia.id}/quality/${quality}`, { method: 'POST', headers, body: form });
         const data = await parseSafeJson(response);
         if (!response.ok || !data.success) throw new Error(data.error || `${quality} save nahi hui.`);
-      }, onProgress, Object.keys(media.qualityFiles || {}));
-      const response = await apiFetch(`/api/v1/media/${media.id}/quality-status`, {
+      }, onProgress, Object.keys(activeMedia.qualityFiles || {}));
+      const response = await apiFetch(`/api/v1/media/${activeMedia.id}/quality-status`, {
         method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ status: 'ready', sourceShortSide: result.sourceShortSide }),
       });
       const data = await parseSafeJson(response);
       if (!response.ok || !data.success) throw new Error(data.error || 'Quality status save nahi hua.');
       return data.data;
     } catch (error) {
-      await apiFetch(`/api/v1/media/${media.id}/quality-status`, {
+      await apiFetch(`/api/v1/media/${activeMedia.id}/quality-status`, {
         method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ status: 'failed' }),
       }).catch(() => undefined);
       throw error;

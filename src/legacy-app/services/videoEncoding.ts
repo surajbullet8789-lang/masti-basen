@@ -22,40 +22,60 @@ export async function encodeVideoQualities(
 
   const eligible = REAL_QUALITIES.filter(q => qualityDimensions(width, height, q));
   if (!eligible.length) throw new Error('Original video 260p se chhota hai; asli higher quality nahi ban sakti.');
-  const missing = eligible.filter(q => !existing.includes(q));
-  const firstDimensions = missing[0] ? qualityDimensions(width, height, missing[0]) : null;
+  const completed = new Set<string>(existing);
+  const missing = eligible.filter(q => !completed.has(q));
+  if (!missing.length) {
+    return { sourceShortSide: Math.min(width, height), qualities: eligible };
+  }
+
+  const firstMissing = missing[0];
+  const firstDimensions = firstMissing ? qualityDimensions(width, height, firstMissing) : null;
   if (firstDimensions && !(await canEncodeVideo('avc', firstDimensions))) {
     const { encodeWithWasm } = await import('./wasmVideoEncoding');
     await encodeWithWasm(source, width, height, missing, save, onProgress);
     return { sourceShortSide: Math.min(width, height), qualities: eligible };
   }
-  for (const quality of eligible) {
-    if (existing.includes(quality)) continue;
+
+  for (const quality of missing) {
+    if (completed.has(quality)) continue;
     const dimensions = qualityDimensions(width, height, quality);
     if (!dimensions) continue;
-    if (!(await canEncodeVideo('avc', dimensions))) {
-      throw new Error(`${quality} banane ke liye is browser mein video encoding nahi hai. Updated Chrome/Edge mein dobara koshish karein.`);
-    }
-    const input = new Input({ source: new BlobSource(source), formats: ALL_FORMATS });
     try {
-      const target = new BufferTarget();
-      const output = new Output({ format: new Mp4OutputFormat(), target });
-      const conversion = await Conversion.init({
-        input, output, tracks: 'primary',
-        video: { ...dimensions, fit: 'contain', codec: 'avc', forceTranscode: true, allowTransformationMetadata: false, keyFrameInterval: 2 },
-        // Let the converter preserve/remux compatible audio or encode a supported MP4 codec.
-      });
-      if (!conversion.isValid || conversion.discardedTracks.length) {
-        throw new Error('Is video ya audio ka format browser convert nahi kar sakta; original surakshit hai.');
+      if (!(await canEncodeVideo('avc', dimensions))) {
+        throw new Error(`${quality} WebCodecs unavailable`);
       }
-      conversion.onProgress = progress => onProgress?.({ quality, percent: Math.min(99, Math.round(progress * 100)) });
-      onProgress?.({ quality, percent: 0 });
-      await conversion.execute();
-      if (!target.buffer) throw new Error('Quality file nahi bani.');
-      const blob = new Blob([target.buffer], { type: 'video/mp4' });
-      await save(quality, blob);
-      onProgress?.({ quality, percent: 100 });
-    } finally { input.dispose(); }
+      const input = new Input({ source: new BlobSource(source), formats: ALL_FORMATS });
+      try {
+        const target = new BufferTarget();
+        const output = new Output({ format: new Mp4OutputFormat(), target });
+        const conversion = await Conversion.init({
+          input, output, tracks: 'primary',
+          video: { ...dimensions, fit: 'contain', codec: 'avc', forceTranscode: true, allowTransformationMetadata: false, keyFrameInterval: 2 },
+          // Let the converter preserve/remux compatible audio or encode a supported MP4 codec.
+        });
+        if (!conversion.isValid || conversion.discardedTracks.length) {
+          throw new Error('Browser WebCodecs track conversion incomplete');
+        }
+        conversion.onProgress = progress => onProgress?.({ quality, percent: Math.min(99, Math.round(progress * 100)) });
+        onProgress?.({ quality, percent: 0 });
+        await conversion.execute();
+        if (!target.buffer) throw new Error('Quality file nahi bani.');
+        const blob = new Blob([target.buffer], { type: 'video/mp4' });
+        await save(quality, blob);
+        completed.add(quality);
+        onProgress?.({ quality, percent: 100 });
+      } finally { input.dispose(); }
+    } catch {
+      const remaining = eligible.filter(q => !completed.has(q));
+      if (remaining.length > 0) {
+        const { encodeWithWasm } = await import('./wasmVideoEncoding');
+        await encodeWithWasm(source, width, height, remaining, async (q, blob) => {
+          await save(q, blob);
+          completed.add(q);
+        }, onProgress);
+      }
+      break;
+    }
   }
   return { sourceShortSide: Math.min(width, height), qualities: eligible };
 }
