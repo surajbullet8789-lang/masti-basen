@@ -69,6 +69,9 @@ function MainLayout() {
       const res = await api.getMedia({ limit: 100, sort: 'newest' });
       if (res.success && res.data) {
         setMedia(res.data);
+        setSelectedVideo(prev => (prev ? res.data.find((m: MediaFile) => m.id === prev.id) || prev : null));
+        setSelectedImage(prev => (prev ? res.data.find((m: MediaFile) => m.id === prev.id) || prev : null));
+        setSelectedAudio(prev => (prev ? res.data.find((m: MediaFile) => m.id === prev.id) || prev : null));
         if (showSuccessToast) {
           showToast('Media library refreshed successfully', 'success');
         }

@@ -294,6 +294,8 @@ export interface CreatorProfileItem {
   commentsCount?: number;
   sharesCount?: number;
   savesCount?: number;
+  viewsCount?: number;
+  totalViewsReceived?: number;
   isVerified?: boolean;
   badge?: string;
   bio?: string;
