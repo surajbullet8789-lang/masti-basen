@@ -171,6 +171,9 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
     const totalComments = user?.totalCommentsReceived || 0;
     const totalShares = user?.totalSharesReceived || 0;
     const totalSaves = user?.totalSavesReceived || 0;
+    const totalViews = user?.totalViewsReceived || 0;
+    const unreadNotificationsCount = profile.unreadNotificationsCount || 0;
+    const unreadChatsCount = profile.unreadChatsCount || 0;
     const bio = user?.bio || '';
     const avatarUrl = user?.avatarUrl || '';
     const socialLinks = user?.socialLinks || {};
@@ -185,6 +188,9 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
       totalComments,
       totalShares,
       totalSaves,
+      totalViews,
+      unreadNotificationsCount,
+      unreadChatsCount,
       bio,
       avatarUrl,
       socialLinks,
@@ -200,6 +206,9 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
         totalComments,
         totalShares,
         totalSaves,
+        totalViews,
+        unreadNotificationsCount,
+        unreadChatsCount,
         bio,
         avatarUrl,
         socialLinks
@@ -542,10 +551,16 @@ router.get('/share/:mediaId', (req: Request, res: Response) => {
 // Toggle follow a user (supports both body and URL param)
 router.post('/follow/:targetUserId?', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.userId || req.body.targetUserId;
+    const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.targetUserId || req.body.creatorId || req.body.followingEmail || req.body.targetEmail || req.body.userId;
     const followingId = rawTargetId ? resolveCanonicalUserId(rawTargetId) : '';
-    const followingName = req.body.followingName || req.body.userName;
-    const { userId: followerId, userName: followerName } = getRequester(req);
+    const followingName = req.body.followingName || req.body.creatorName || req.body.userName;
+    const requester = getRequester(req);
+    const suppliedFollower = req.body?.followerId || req.body?.followerEmail || req.body?.actorId;
+    const followerId = (req.authMethod !== 'bearer' && suppliedFollower)
+      ? resolveCanonicalUserId(suppliedFollower)
+      : requester.userId;
+    const followerUser = followerId !== 'usr_anonymous' ? db.findUserByIdentifier(followerId) : undefined;
+    const followerName = req.body.followerName || followerUser?.name || requester.userName;
 
     if (!followingId) {
       return res.status(400).json({ success: false, error: 'followingId or targetUserId is required' });
@@ -554,6 +569,9 @@ router.post('/follow/:targetUserId?', optionalAuth, (req: AuthenticatedRequest, 
     const result = db.toggleFollow(followerId, followingId, followerName, followingName);
     return res.json({
       success: true,
+      isFollowing: result.isFollowing,
+      followersCount: result.followersCount,
+      followingCount: result.followingCount,
       data: result,
       message: result.isFollowing ? 'Followed successfully' : 'Unfollowed successfully'
     });
@@ -597,10 +615,12 @@ router.get('/following/:userId', (req: Request, res: Response) => {
 // ---------------- CHAT & MESSAGING ENDPOINTS ---------------- //
 
 // Send a chat message
-router.post(['/chat', '/chats', '/chat/send'], (req: Request, res: Response) => {
+router.post(['/chat', '/chats', '/chat/send'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { receiverId, receiverName, message, mediaUrl, mediaType } = req.body;
-    const { userId: senderId, userName: senderName } = getRequester(req);
+    const { senderId: bodySenderId, senderName: bodySenderName, receiverId, receiverName, message, mediaUrl, mediaType } = req.body;
+    const requester = getRequester(req);
+    const senderId = (req.authMethod !== 'bearer' && bodySenderId) ? resolveCanonicalUserId(bodySenderId) : requester.userId;
+    const senderName = bodySenderName || requester.userName;
 
     if (!receiverId || (!message && !mediaUrl)) {
       return res.status(400).json({ success: false, error: 'receiverId and message or mediaUrl are required' });
@@ -609,7 +629,7 @@ router.post(['/chat', '/chats', '/chat/send'], (req: Request, res: Response) => 
     const chat = db.sendChatMessage({
       senderId,
       senderName,
-      receiverId,
+      receiverId: resolveCanonicalUserId(receiverId),
       receiverName,
       message: message || '',
       mediaUrl,
@@ -952,9 +972,10 @@ router.post('/monetization/payout', (req: Request, res: Response) => {
 });
 
 // Record video view & monetize
-router.post('/view', (req: Request, res: Response) => {
+router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { mediaId, viewerId } = req.body;
+    const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
+    const viewerId = req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id;
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
     }
@@ -962,6 +983,9 @@ router.post('/view', (req: Request, res: Response) => {
     const result = db.recordMediaView(mediaId, viewerId);
     return res.json({
       success: true,
+      viewsCount: result.viewsCount,
+      views: result.viewsCount,
+      earningsEarned: result.earningsEarned,
       data: result
     });
   } catch (err: any) {

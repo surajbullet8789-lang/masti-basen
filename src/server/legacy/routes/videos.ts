@@ -44,19 +44,25 @@ const getBaseUrl = (req: any) => {
 const getActingUser = (req: AuthenticatedRequest) => {
   const suppliedActor = (
     req.body?.userId ||
+    req.body?.senderId ||
     req.body?.uid ||
     req.body?.firebaseUid ||
+    req.body?.userEmail ||
+    req.body?.email ||
     req.query?.userId ||
+    req.query?.userEmail ||
+    req.query?.email ||
     req.headers['x-user-id']
   ) as string | undefined;
 
-  if (req.authMethod === 'apiKey' && suppliedActor) {
-    const resolvedId = db.resolveCanonicalUserId(suppliedActor);
-    const ensured = db.ensureAppUser({
-      userId: resolvedId,
+  if (req.authMethod === 'apiKey' && (suppliedActor || req.body?.userEmail || req.body?.email)) {
+    const emailCandidate = req.body?.userEmail || req.body?.email || (suppliedActor && suppliedActor.includes('@') ? suppliedActor : undefined);
+    const ensured = db.resolveOrSyncActor({
+      userId: suppliedActor,
+      firebaseUid: (req.body?.firebaseUid || req.body?.uid) as string | undefined,
       userName: req.body?.userName || req.body?.name || (req.headers['x-user-name'] as string),
       userAvatar: req.body?.userAvatar || req.body?.avatarUrl,
-      email: req.body?.userEmail || req.body?.email
+      email: emailCandidate
     });
     if (ensured) return ensured;
   }
@@ -218,16 +224,13 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
       duetEnabled,
       music: musicObj,
       tags: parsedTags,
-      folder: (req.body.folder as string) || (user.name ? user.name.trim().replace(/[\/\\:*?"<>|]/g, '_') : 'Videos'),
-      viewsCount: 1,
+      folder: (req.body.folder as string) || (user.name ? user.name.trim().replace(/[/\\:*?"<>|]/g, '_') : 'Videos'),
+      viewsCount: 0,
       likesCount: 0,
       commentsCount: 0,
       sharesCount: 0,
       savesCount: 0
     });
-
-    // Award initial creator monetization event
-    db.recordMediaView(createdMedia.id, user.id);
 
     const { qualities, qualityUrls } = buildQualityOptions(createdMedia.id, baseUrl, createdMedia.width, createdMedia.height, createdMedia.qualityFiles);
 
@@ -583,7 +586,7 @@ router.get('/social/saves', authenticate, (req: AuthenticatedRequest, res: Respo
 router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
-    const userId = req.body.userId || req.user?.id || req.query.userId;
+    const userId = req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id || req.query.userId;
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -600,6 +603,7 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
     return res.json({
       success: true,
       viewsCount: result.viewsCount,
+      views: result.viewsCount,
       earningsEarned: result.earningsEarned,
       monetization: creatorMonetization,
       message: 'View count incremented and monetization synced successfully'
@@ -613,9 +617,11 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
 router.post('/social/videos/:videoId/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { videoId } = req.params;
-    const viewerId = req.user?.id || req.body.viewerId;
+    const viewerId = req.authMethod === 'bearer' && req.user?.id
+      ? req.user.id
+      : (req.body?.viewerId || req.body?.userId || req.headers['x-user-id'] || req.user?.id);
     const result = db.recordMediaView(videoId, viewerId);
-    return res.json({ success: true, data: result });
+    return res.json({ success: true, viewsCount: result.viewsCount, views: result.viewsCount, data: result });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -761,12 +767,13 @@ router.get('/social/users/:userId/following', (req: Request, res: Response) => {
 // GET /api/videos/social/chat/messages
 router.get('/social/chat/messages', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
+    const actor = getActingUser(req);
     const withUser = (req.query.withUser || req.query.receiverId || req.query.user2) as string;
     if (!withUser) {
       return res.status(400).json({ success: false, error: 'withUser query parameter is required' });
     }
 
-    const messages = db.getChatConversation(req.user!.id, withUser);
+    const messages = db.getChatConversation(actor.id, withUser);
     return res.json({ success: true, count: messages.length, data: messages });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -776,6 +783,7 @@ router.get('/social/chat/messages', authenticate, (req: AuthenticatedRequest, re
 // POST /api/videos/social/chat/messages - Send chat message
 router.post('/social/chat/messages', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
+    const actor = getActingUser(req);
     const { receiverId, receiverName, message, mediaUrl, mediaType } = req.body;
 
     if (!receiverId || (!message && !mediaUrl)) {
@@ -783,8 +791,8 @@ router.post('/social/chat/messages', authenticate, (req: AuthenticatedRequest, r
     }
 
     const chat = db.sendChatMessage({
-      senderId: req.user!.id,
-      senderName: req.user!.name,
+      senderId: actor.id,
+      senderName: req.body?.senderName || actor.name,
       receiverId,
       receiverName,
       message: message || '',
@@ -801,7 +809,8 @@ router.post('/social/chat/messages', authenticate, (req: AuthenticatedRequest, r
 // GET /api/videos/social/chat/threads - List user chat threads
 router.get('/social/chat/threads', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const threads = db.getUserChatThreads(req.user!.id);
+    const actor = getActingUser(req);
+    const threads = db.getUserChatThreads(actor.id);
     return res.json({ success: true, count: threads.length, data: threads });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -841,7 +850,8 @@ router.all('/social/search', optionalAuth, (req: AuthenticatedRequest, res: Resp
 // GET /api/videos/social/search/history
 router.get('/social/search/history', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const history = db.getSearchHistory(req.user!.id);
+    const actor = getActingUser(req);
+    const history = db.getSearchHistory(actor.id);
     return res.json({ success: true, data: history });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -851,7 +861,8 @@ router.get('/social/search/history', authenticate, (req: AuthenticatedRequest, r
 // DELETE /api/videos/social/search/history
 router.delete('/social/search/history', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    db.clearSearchHistory(req.user!.id);
+    const actor = getActingUser(req);
+    db.clearSearchHistory(actor.id);
     return res.json({ success: true, message: 'Search history cleared' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -887,8 +898,9 @@ router.post('/social/live/:videoId/count', authenticate, (req: AuthenticatedRequ
 
 router.get('/social/notifications', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const notifs = db.getUserNotifications(req.user!.id);
-    const unreadCount = db.getUnreadNotificationsCount(req.user!.id);
+    const actor = getActingUser(req);
+    const notifs = db.getUserNotifications(actor.id);
+    const unreadCount = db.getUnreadNotificationsCount(actor.id);
     return res.json({ success: true, unreadCount, count: notifs.length, data: notifs });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -897,7 +909,8 @@ router.get('/social/notifications', authenticate, (req: AuthenticatedRequest, re
 
 router.post('/social/notifications/read/:id', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const updated = db.markNotificationRead(req.params.id, req.user!.id);
+    const actor = getActingUser(req);
+    const updated = db.markNotificationRead(req.params.id, actor.id);
     return res.json({ success: updated });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -906,7 +919,8 @@ router.post('/social/notifications/read/:id', authenticate, (req: AuthenticatedR
 
 router.post('/social/notifications/read-all', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const updated = db.markAllNotificationsRead(req.user!.id);
+    const actor = getActingUser(req);
+    const updated = db.markAllNotificationsRead(actor.id);
     return res.json({ success: true, updated });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -919,7 +933,8 @@ router.post('/social/notifications/read-all', authenticate, (req: AuthenticatedR
 
 router.post('/social/users/:userId/block', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const result = db.blockUser(req.user!.id, req.params.userId);
+    const actor = getActingUser(req);
+    const result = db.blockUser(actor.id, req.params.userId);
     return res.json({ success: true, data: result });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -928,7 +943,8 @@ router.post('/social/users/:userId/block', authenticate, (req: AuthenticatedRequ
 
 router.post('/social/users/:userId/mute', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const result = db.muteUser(req.user!.id, req.params.userId);
+    const actor = getActingUser(req);
+    const result = db.muteUser(actor.id, req.params.userId);
     return res.json({ success: true, data: result });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -937,8 +953,9 @@ router.post('/social/users/:userId/mute', authenticate, (req: AuthenticatedReque
 
 router.post('/social/videos/:videoId/report', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
+    const actor = getActingUser(req);
     const { reason } = req.body;
-    const report = db.reportContent(req.user!.id, 'video', req.params.videoId, reason || 'Inappropriate content');
+    const report = db.reportContent(actor.id, 'video', req.params.videoId, reason || 'Inappropriate content');
     return res.status(201).json({ success: true, message: 'Report submitted successfully', data: report });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -951,7 +968,8 @@ router.post('/social/videos/:videoId/report', authenticate, (req: AuthenticatedR
 
 router.get('/social/creator/stats', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const profile = db.getUserSyncedProfile(req.user!.id);
+    const actor = getActingUser(req);
+    const profile = db.getUserSyncedProfile(actor.id);
     return res.json({
       success: true,
       data: {
@@ -972,7 +990,8 @@ router.get('/social/creator/stats', authenticate, (req: AuthenticatedRequest, re
 
 router.get('/social/monetization', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const monetization = db.getMonetizationData(req.user!.id);
+    const actor = getActingUser(req);
+    const monetization = db.getMonetizationData(actor.id);
     return res.json({ success: true, data: monetization });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -981,6 +1000,7 @@ router.get('/social/monetization', authenticate, (req: AuthenticatedRequest, res
 
 router.post('/social/monetization/payout', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
+    const actor = getActingUser(req);
     const { amount, method, accountInfo, accountHolderName, bankName, accountNumber, ifsc, upiId } = req.body;
     if (!amount || (!accountInfo && !accountNumber && !upiId)) {
       return res.status(400).json({ success: false, error: 'amount and account details (Account Number & IFSC or UPI ID) are required' });
@@ -988,12 +1008,12 @@ router.post('/social/monetization/payout', authenticate, (req: AuthenticatedRequ
 
     const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank_transfer' : 'upi';
     const payout = db.requestPayout(
-      req.user!.id,
+      actor.id,
       Number(amount),
       cleanMethod,
       typeof accountInfo === 'string' ? accountInfo : '',
       {
-        accountHolderName: accountHolderName ? String(accountHolderName).trim() : req.user!.name,
+        accountHolderName: accountHolderName ? String(accountHolderName).trim() : actor.name,
         bankName: bankName ? String(bankName).trim() : undefined,
         accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
         ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,

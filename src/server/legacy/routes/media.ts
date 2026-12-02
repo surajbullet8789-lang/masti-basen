@@ -113,9 +113,10 @@ router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequ
   try {
     const rawFiles = (req.files as Express.Multer.File[]) || [];
     const singleFile = req.file as Express.Multer.File | undefined;
-    let allFiles = singleFile ? [singleFile, ...rawFiles] : rawFiles;
+    const allFiles = singleFile ? [singleFile, ...rawFiles] : rawFiles;
 
     const suppliedUserId = (req.body.userId as string) || (req.body.uid as string) || (req.body.firebaseUid as string) || (req.headers['x-user-id'] as string);
+    const suppliedFirebaseUid = (req.body.firebaseUid as string) || (req.body.uid as string);
     const isPersonalBearer = req.authMethod === 'bearer' && Boolean(req.user?.id);
     const rawEmail = (req.body.userEmail as string) || (req.body.email as string) || (isPersonalBearer || !suppliedUserId ? req.user?.email : undefined);
     let userId = (isPersonalBearer ? req.user!.id : (suppliedUserId || req.user?.id)) || 'usr_anonymous';
@@ -123,19 +124,24 @@ router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequ
     let userAvatar = (req.body.userAvatar as string) || (req.body.avatarUrl as string) || (isPersonalBearer || !suppliedUserId ? (req.user as any)?.avatarUrl : undefined);
     let userEmail: string | undefined = undefined;
 
-    if (rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) {
-      userEmail = rawEmail.trim().toLowerCase();
-      const syncedUser = db.findOrCreateUserByEmail(userEmail, userName, userAvatar);
-      userId = syncedUser.id;
-      userName = syncedUser.name;
-      userAvatar = (syncedUser as any).avatarUrl || userAvatar;
-    } else if (userId && userId !== 'usr_anonymous') {
-      const ensured = db.ensureAppUser({ userId, userName, userAvatar });
-      if (ensured) {
-        userId = ensured.id;
-        userName = ensured.name || userName;
-        userEmail = ensured.email;
-        userAvatar = (ensured as any).avatarUrl || userAvatar;
+    if ((rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) || (userId && userId !== 'usr_anonymous') || suppliedFirebaseUid) {
+      const cleanEmail = rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')
+        ? rawEmail.trim().toLowerCase()
+        : undefined;
+      const syncedUser = db.resolveOrSyncActor({
+        userId: userId !== 'usr_anonymous' ? userId : undefined,
+        firebaseUid: suppliedFirebaseUid,
+        email: cleanEmail,
+        userName,
+        userAvatar
+      });
+      if (syncedUser) {
+        userId = syncedUser.id;
+        userName = syncedUser.name || userName;
+        userEmail = syncedUser.email || cleanEmail;
+        userAvatar = (syncedUser as any).avatarUrl || userAvatar;
+      } else if (cleanEmail) {
+        userEmail = cleanEmail;
       }
     }
 
@@ -459,6 +465,7 @@ router.get('/user/by-email/:email', optionalAuth, (req: AuthenticatedRequest, re
     const rawEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
     const type = req.query.type as 'image' | 'video' | 'audio' | undefined;
     const user = db.findUserByEmail(rawEmail);
+    const liveProfile = user ? db.getUserSyncedProfile(user.id) : null;
 
     const userMedia = db.getAllMedia({
       userEmail: rawEmail,
@@ -477,7 +484,11 @@ router.get('/user/by-email/:email', optionalAuth, (req: AuthenticatedRequest, re
         avatarUrl: (user as any).avatarUrl || '',
         role: user.role,
         apiKey: user.apiKey,
-        followersCount: user.followersCount || 0
+        isVerified: liveProfile?.user?.isVerified ?? Boolean((user as any).isVerified),
+        followersCount: liveProfile?.user?.followersCount ?? (user.followersCount || 0),
+        followingCount: liveProfile?.user?.followingCount ?? (user.followingCount || 0),
+        totalLikesReceived: liveProfile?.user?.totalLikesReceived ?? 0,
+        totalViewsReceived: liveProfile?.user?.totalViewsReceived ?? 0
       } : {
         email: rawEmail,
         name: rawEmail.split('@')[0],
