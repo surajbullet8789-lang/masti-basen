@@ -45,7 +45,8 @@ import {
   Edit2,
   Save,
   Settings,
-  Sliders
+  Sliders,
+  Eye
 } from 'lucide-react';
 
 const UniqueMastiVerifiedBadge = ({ className = "w-3.5 h-3.5" }: { className?: string }) => (
@@ -95,6 +96,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const [likesCount, setLikesCount] = useState(media?.likesCount || 0);
   const [commentsCount, setCommentsCount] = useState(media?.commentsCount || 0);
   const [sharesCount, setSharesCount] = useState(media?.sharesCount || 0);
+  const [viewsCount, setViewsCount] = useState(media?.viewsCount || 0);
+  const recordedViewIdsRef = useRef<Set<string>>(new Set());
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
 
   // Video Quality Control State (Low, High, Medium, Auto, 260p, 360p, 460p, 720p, 1080p)
@@ -215,6 +218,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     setCommentsCount(activeItem?.commentsCount ?? 0);
     setSharesCount(activeItem?.sharesCount ?? 0);
     setBookmarksCount(activeItem?.savesCount ?? 0);
+    setViewsCount(activeItem?.viewsCount ?? 0);
     setIsEditingMeta(false);
     if (activeItem?.width && activeItem?.height) {
       setVideoDimensions({ width: activeItem.width, height: activeItem.height });
@@ -259,7 +263,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       setCreatorProfile(initialCreator);
       setFollowersCount(0);
 
-      // Fetch live media engagement counts (likes, comments, shares, saves)
+      // Record 1 real view per modal open on this media
+      if (activeItem.id && !recordedViewIdsRef.current.has(activeItem.id)) {
+        recordedViewIdsRef.current.add(activeItem.id);
+        api.recordView(activeItem.id, user?.id || user?.email).then((vRes) => {
+          if (vRes?.success && typeof vRes.viewsCount === 'number') {
+            setViewsCount(vRes.viewsCount);
+            setCurrentMedia(prev => {
+              const updated = prev ? { ...prev, viewsCount: vRes.viewsCount } : prev;
+              if (updated) onMediaUpdated?.(updated);
+              return updated;
+            });
+          }
+        }).catch(() => {});
+      }
+
+      // Fetch live media engagement counts (likes, comments, shares, saves, views)
       if (activeItem.id) {
         api.getMediaById(activeItem.id).then((res) => {
           if (res?.success && res?.data) {
@@ -268,6 +287,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
             setCommentsCount(fresh.commentsCount ?? 0);
             setSharesCount(fresh.sharesCount ?? 0);
             setBookmarksCount(fresh.savesCount ?? 0);
+            if (typeof fresh.viewsCount === 'number') {
+              setViewsCount(prev => Math.max(prev, fresh.viewsCount));
+            }
           }
         }).catch((e: any) => console.warn('Could not refresh media counts:', e?.message));
       }
@@ -299,7 +321,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       if (user?.id) {
         api.getFollowing(user.id).then((res) => {
           if (res.success && Array.isArray(res.data)) {
-            const alreadyFollowing = res.data.some((f: any) => f.followingId === targetUserId || f.followingName === targetName);
+            const alreadyFollowing = res.data.some((f: any) =>
+              f.followingId === targetUserId ||
+              (targetEmail && f.followingId === targetEmail) ||
+              f.followingName === targetName
+            );
             setIsFollowing(alreadyFollowing);
           }
         }).catch((e: any) => console.warn('Could not check following status:', e?.message));
@@ -1447,7 +1473,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
             {/* Social Engagement Actions */}
             <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-300">Social Engagement</span>
+                <span className="text-xs font-bold text-slate-300 flex items-center gap-2">
+                  <span>Social Engagement</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono">
+                    <Eye className="w-3 h-3" />
+                    <span>{viewsCount} {viewsCount === 1 ? 'View' : 'Views'}</span>
+                  </span>
+                </span>
                 <span className="text-[10px] font-mono text-slate-500">
                   Uploaded by: {media.userId ? media.userId.slice(0, 10) : 'creator'}
                 </span>

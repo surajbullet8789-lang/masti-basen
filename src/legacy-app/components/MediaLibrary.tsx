@@ -64,13 +64,14 @@ import {
   Headphones,
   Wallet,
   IndianRupee,
-  RefreshCw
+  RefreshCw,
+  Eye
 } from 'lucide-react';
 
 interface MediaLibraryProps {
   media: MediaFile[];
   loading: boolean;
-  onRefresh: () => void;
+  onRefresh: (showSuccessToast?: boolean, silent?: boolean) => void;
   onSelectVideo: (media: MediaFile) => void;
   onSelectImage: (media: MediaFile) => void;
   onSelectAudio?: (media: MediaFile) => void;
@@ -241,13 +242,15 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             commentsCount: u.totalCommentsReceived ?? prev.commentsCount ?? 0,
             sharesCount: u.totalSharesReceived ?? prev.sharesCount ?? 0,
             savesCount: u.totalSavesReceived ?? prev.savesCount ?? 0,
+            viewsCount: u.totalViewsReceived ?? u.viewsCount ?? prev.viewsCount ?? 0,
+            totalViewsReceived: u.totalViewsReceived ?? prev.totalViewsReceived ?? 0,
             isVerified: u.isVerified !== undefined ? Boolean(u.isVerified) : prev.isVerified,
             monetization: mon || prev.monetization,
           };
         });
         setCreatorsList((prev) =>
           prev.map((c) =>
-            c.id === u.id || c.id === identifier
+            c.id === u.id || c.id === identifier || (u.email && c.email === u.email)
               ? {
                   ...c,
                   name: u.name || c.name,
@@ -262,6 +265,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                   commentsCount: u.totalCommentsReceived ?? c.commentsCount,
                   sharesCount: u.totalSharesReceived ?? c.sharesCount,
                   savesCount: u.totalSavesReceived ?? c.savesCount,
+                  viewsCount: u.totalViewsReceived ?? u.viewsCount ?? c.viewsCount,
+                  totalViewsReceived: u.totalViewsReceived ?? c.totalViewsReceived,
                   isVerified: u.isVerified !== undefined ? Boolean(u.isVerified) : c.isVerified,
                   monetization: mon || c.monetization,
                 }
@@ -283,8 +288,14 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
 
   useEffect(() => {
     fetchCreators();
-    fetchFolders();
-  }, []);
+  }, [isAuthenticated, user?.id, activeTab, media.length]);
+
+  useEffect(() => {
+    setLikesCounts({});
+    setCommentsCounts({});
+    setSharesCounts({});
+    setSavesCounts({});
+  }, [media]);
 
   useEffect(() => {
     if (!selectedCreatorDetail?.id) return;
@@ -359,6 +370,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             [item.id]: res.savesCount
           }));
         }
+        fetchCreators();
+        onRefresh?.(false, true);
         showToast('success', res.isBookmarked ? 'Saved to Bookmarks' : 'Removed from Bookmarks', res.isBookmarked ? 'Video saved to your collection.' : 'Video removed.');
       }
     } catch (err: any) {
@@ -366,13 +379,14 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     }
   };
 
-  const handleToggleFollowCreator = async (creatorId: string, creatorName: string, e?: React.MouseEvent) => {
+  const handleToggleFollowCreator = async (creatorId: string, creatorName: string, e?: React.MouseEvent, creatorEmail?: string) => {
     if (e) e.stopPropagation();
-    const isCurrentlyFollowing = followingUserIds.has(creatorId);
+    const isCurrentlyFollowing = followingUserIds.has(creatorId) || (creatorEmail ? followingUserIds.has(creatorEmail) : false);
     setFollowingUserIds((prev) => {
       const next = new Set(prev);
       if (isCurrentlyFollowing) {
         next.delete(creatorId);
+        if (creatorEmail) next.delete(creatorEmail);
       } else {
         next.add(creatorId);
       }
@@ -382,7 +396,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     // Update local creator follower count
     setCreatorsList((prev) =>
       prev.map((c) => {
-        if (c.id === creatorId) {
+        if (c.id === creatorId || (creatorEmail && c.email === creatorEmail)) {
           return {
             ...c,
             followersCount: isCurrentlyFollowing ? Math.max(0, c.followersCount - 1) : c.followersCount + 1
@@ -393,25 +407,32 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     );
 
     try {
-      const res = await api.toggleFollow(creatorId, creatorName, user?.id || 'anon_user', user?.name || 'Masti Viewer');
+      const res = await api.toggleFollow(creatorId, creatorName, user?.id || user?.email || 'anon_user', user?.name || 'Masti Viewer');
       if (res.success && res.data) {
         setFollowingUserIds((prev) => {
           const next = new Set(prev);
           if (res.data.isFollowing) {
             next.add(creatorId);
+            if (res.data.followingId) next.add(res.data.followingId);
           } else {
             next.delete(creatorId);
+            if (creatorEmail) next.delete(creatorEmail);
+            if (res.data.followingId) next.delete(res.data.followingId);
           }
           return next;
         });
         if (typeof res.data.followersCount === 'number') {
           setCreatorsList((prev) =>
-            prev.map((c) => (c.id === creatorId ? { ...c, followersCount: res.data.followersCount } : c))
+            prev.map((c) => (c.id === creatorId || (creatorEmail && c.email === creatorEmail) ? { ...c, followersCount: res.data.followersCount } : c))
           );
           setSelectedCreatorDetail((prev) =>
-            prev && prev.id === creatorId ? { ...prev, followersCount: res.data.followersCount } : prev
+            prev && (prev.id === creatorId || (creatorEmail && prev.email === creatorEmail))
+              ? { ...prev, followersCount: res.data.followersCount }
+              : prev
           );
         }
+        fetchCreators();
+        onRefresh?.(false, true);
         showToast(
           'success',
           res.data.isFollowing ? `Following ${creatorName}` : `Unfollowed ${creatorName}`,
@@ -426,7 +447,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   const handleToggleLike = async (item: MediaFile, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const res = await api.toggleLike(item.id, user?.id, user?.name);
+      const res = await api.toggleLike(item.id, user?.id || user?.email, user?.name);
       if (res.success && res.data) {
         setLikedMediaIds((prev) => {
           const next = new Set(prev);
@@ -441,6 +462,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
           ...prev,
           [item.id]: res.data.likesCount
         }));
+        fetchCreators();
+        onRefresh?.(false, true);
         showToast('info', res.data.isLiked ? 'Liked' : 'Unliked', res.data.isLiked ? 'Saved to your likes' : 'Like removed');
       }
     } catch (err: any) {
@@ -455,13 +478,15 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(url);
       }
-      const res = await api.recordShare(item.id, 'clipboard', url, user?.id);
+      const res = await api.recordShare(item.id, 'clipboard', url, user?.id || user?.email);
       if (res.success && res.data) {
         setSharesCounts((prev) => ({
           ...prev,
           [item.id]: res.data.totalShares
         }));
       }
+      fetchCreators();
+      onRefresh?.(false, true);
       showToast('success', 'Link Copied & Share Saved', 'Media link copied to clipboard and recorded in Masti Bash.');
     } catch (err: any) {
       showToast('info', 'Link Copied', url);
@@ -1157,7 +1182,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                         {/* Follow Button */}
                         <button
                           type="button"
-                          onClick={(e) => handleToggleFollowCreator(creator.id, creator.name, e)}
+                          onClick={(e) => handleToggleFollowCreator(creator.id, creator.name, e, creator.email)}
                           className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1 shadow-md ${
                             isFollowed
                               ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
@@ -1235,7 +1260,11 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                         <span className="text-[9px] text-slate-400 uppercase tracking-wider">Following</span>
                       </div>
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5 text-center">
+                    <div className="grid grid-cols-5 gap-1 text-center">
+                      <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
+                        <span className="text-[11px] font-bold text-indigo-300 block">{creator.viewsCount ?? creator.totalViewsReceived ?? 0}</span>
+                        <span className="text-[8px] text-slate-400 uppercase tracking-wider">Views</span>
+                      </div>
                       <div className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800/70">
                         <span className="text-[11px] font-bold text-rose-400 block">{creator.likesCount || 0}</span>
                         <span className="text-[8px] text-slate-400 uppercase tracking-wider">Likes</span>
@@ -1524,30 +1553,37 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       </div>
 
                       {/* Follow Creator Toggle Badge */}
-                      {item.userId && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleToggleFollowCreator(item.userId, creatorDisplayName, e)}
-                          className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold transition-all shrink-0 shadow-sm ${
-                            followingUserIds.has(item.userId)
-                              ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-900/60'
-                              : 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white shadow-purple-950'
-                          }`}
-                          title={followingUserIds.has(item.userId) ? 'Unfollow Creator' : 'Follow Creator'}
-                        >
-                          {followingUserIds.has(item.userId) ? (
-                            <>
-                              <UserCheck className="w-3 h-3 text-emerald-300" />
-                              <span>Following</span>
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="w-3 h-3 text-white" />
-                              <span>Follow</span>
-                            </>
-                          )}
-                        </button>
-                      )}
+                      {(creatorMatch?.id || item.userId) && (() => {
+                        const targetCreatorId = creatorMatch?.id || item.userId;
+                        const isFollowingThisCreator =
+                          followingUserIds.has(targetCreatorId) ||
+                          followingUserIds.has(item.userId) ||
+                          (item.userEmail ? followingUserIds.has(item.userEmail) : false);
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleFollowCreator(targetCreatorId, creatorDisplayName, e, item.userEmail)}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold transition-all shrink-0 shadow-sm ${
+                              isFollowingThisCreator
+                                ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/60 hover:bg-emerald-900/60'
+                                : 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white shadow-purple-950'
+                            }`}
+                            title={isFollowingThisCreator ? 'Unfollow Creator' : 'Follow Creator'}
+                          >
+                            {isFollowingThisCreator ? (
+                              <>
+                                <UserCheck className="w-3 h-3 text-emerald-300" />
+                                <span>Following</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3 h-3 text-white" />
+                                <span>Follow</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     {/* Audio Soundtrack & Direct Audio Link Bar */}
@@ -1593,6 +1629,12 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
 
                   {/* Social Live Action Row */}
                   <div className="flex items-center justify-between py-1 px-2 bg-slate-950/60 rounded-lg border border-slate-800/80 text-slate-400 text-xs">
+                    {/* Views Counter */}
+                    <span className="flex items-center gap-1 text-indigo-300" title="Live Views">
+                      <Eye className="w-3.5 h-3.5" />
+                      <span className="text-[11px] font-mono">{item.viewsCount ?? 0}</span>
+                    </span>
+
                     {/* Like Button */}
                     <button
                       type="button"
@@ -2241,6 +2283,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             {(() => {
               const creatorItems = media.filter(m => m.userId === selectedCreatorDetail.id || (selectedCreatorDetail.email && m.userEmail?.toLowerCase() === selectedCreatorDetail.email.toLowerCase()));
               const posts = selectedCreatorDetail.postsCount ?? selectedCreatorDetail.mediaCount ?? creatorItems.length ?? 0;
+              const views = selectedCreatorDetail.viewsCount ?? selectedCreatorDetail.totalViewsReceived ?? creatorItems.reduce((s, m) => s + (m.viewsCount ?? 0), 0);
               const likes = selectedCreatorDetail.likesCount ?? creatorItems.reduce((s, m) => s + (likesCounts[m.id] ?? m.likesCount ?? 0), 0);
               const comments = selectedCreatorDetail.commentsCount ?? creatorItems.reduce((s, m) => s + (commentsCounts[m.id] ?? m.commentsCount ?? 0), 0);
               const shares = selectedCreatorDetail.sharesCount ?? creatorItems.reduce((s, m) => s + (sharesCounts[m.id] ?? m.sharesCount ?? 0), 0);
@@ -2261,7 +2304,11 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       <span className="text-[9px] uppercase font-bold text-slate-400">Following</span>
                     </div>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="grid grid-cols-5 gap-1.5 text-center">
+                    <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-xs font-bold text-indigo-300 block">{views}</span>
+                      <span className="text-[9px] uppercase font-bold text-slate-400">Views</span>
+                    </div>
                     <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
                       <span className="text-xs font-bold text-rose-400 block">{likes}</span>
                       <span className="text-[9px] uppercase font-bold text-slate-400">Likes</span>
@@ -2391,18 +2438,25 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                 View Uploaded Videos
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleToggleFollowCreator(selectedCreatorDetail.id, selectedCreatorDetail.name)}
-                className={`px-5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  followingUserIds.has(selectedCreatorDetail.id)
-                    ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
-                    : 'bg-gradient-to-r from-purple-600 to-pink-600 text-white'
-                }`}
-              >
-                {followingUserIds.has(selectedCreatorDetail.id) ? <UserCheck className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-                <span>{followingUserIds.has(selectedCreatorDetail.id) ? 'Following' : 'Follow Creator'}</span>
-              </button>
+              {(() => {
+                const isFollowedDetail =
+                  followingUserIds.has(selectedCreatorDetail.id) ||
+                  (selectedCreatorDetail.email ? followingUserIds.has(selectedCreatorDetail.email) : false);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFollowCreator(selectedCreatorDetail.id, selectedCreatorDetail.name, undefined, selectedCreatorDetail.email)}
+                    className={`px-5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      isFollowedDetail
+                        ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                        : 'bg-gradient-to-r from-purple-600 to-pink-600 text-white'
+                    }`}
+                  >
+                    {isFollowedDetail ? <UserCheck className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                    <span>{isFollowedDetail ? 'Following' : 'Follow Creator'}</span>
+                  </button>
+                );
+              })()}
             </div>
             </div>
           </div>
@@ -2641,6 +2695,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               ...prev,
               [mediaId]: count
             }));
+            fetchCreators();
+            onRefresh?.(false, true);
           }}
         />
       )}

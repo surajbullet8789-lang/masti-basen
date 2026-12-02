@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { MediaFile, CreatorProfileItem } from '../types.js';
 import { formatBytes, formatDate, resolveMediaUrl, api } from '../services/api.js';
 import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
+import { useAuth } from '../context/AuthContext.js';
 import { useToast } from './Toast.js';
 import {
   Film,
@@ -63,6 +64,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onSelectImage,
   onSelectAudio
 }) => {
+  const { isAuthenticated } = useAuth();
   const { showToast } = useToast();
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [creatorsList, setCreatorsList] = useState<CreatorProfileItem[]>([]);
@@ -72,8 +74,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       if (res.success && Array.isArray(res.data)) {
         setCreatorsList(res.data);
       }
-    });
-  }, []);
+    }).catch(() => {});
+  }, [isAuthenticated, media.length]);
 
   const currentPublicServerUrl = PUBLIC_SERVER_URL;
 

@@ -189,67 +189,68 @@ export const ConnectHub: React.FC = () => {
     setIsRunningPlayground(false);
   };
 
-  // Replit Master Prompt (Updated with Save, Share, Search, Chat, AdMob, and Calling)
+  // Replit Master Prompt (Updated with 2-Way Real Count Sync, DP/Profile, Views, Social, Chat, Notifications, AdMob & Multi-Quality)
   const replitAiPrompt = `Connect this Mobile/Web App to our Live MastiBase Cloud Backend API:
 
 1. CONFIGURATION CREDENTIALS:
    - Server Base URL: "${currentBaseUrl}"
    - Auth Headers: Send 'x-api-key': "${activeApiKey}" in every API request header.
+   - Per-User Isolation Header (CRITICAL): Also send the currently logged-in user's email or ID in the 'x-user-id' header (and pass ?userId=<logged_in_user_email_or_id> on GET /api/videos/feed) on EVERY request so each user's DP, username, bio, likes, comments, shares, saves, followers, following, views, notifications, chats, wallet, and uploads stay separate and synced with MastiBase!
    - Master Creator/Admin Email: "${currentUserEmail}"
 
 2. CORE FUNCTIONAL MODULES & ENDPOINTS:
 
-   A. AUTHENTICATION & PROFILE SYNC:
+   A. AUTHENTICATION, DP, USERNAME & PROFILE DETAIL SYNC (2-WAY REAL COUNTS):
       - Email-Based Sync: POST "${currentBaseUrl}/api/auth/email-sync"
-        Payload: { "email": "user@gmail.com", "name": "User Name", "avatarUrl": "optional_url", "bio": "Hello World" }
+        Payload: { "email": "user@gmail.com", "name": "User Name", "username": "custom_username", "avatarUrl": "optional_url", "bio": "Hello World" }
       - Firebase Auth Sync: POST "${currentBaseUrl}/api/auth/firebase-login"
         Payload: { "firebaseUid": "UID_123", "email": "user@gmail.com", "name": "Display Name", "avatarUrl": "https://...", "phoneNumber": "+91...", "username": "custom_username" }
+      - Update User Profile (DP, Name, Username, Bio, Social Links): POST "${currentBaseUrl}/api/v1/social/user/sync"
+        Payload: { "userId": "user_id_or_email", "email": "user@gmail.com", "userName": "Display Name", "username": "handle", "userAvatar": "https://...", "bio": "Bio text", "socialLinks": { "instagram": "...", "youtube": "...", "facebook": "...", "website": "...", "whatsapp": "..." } }
       - Fetch Creator Profile Stats & Blue Tick Status: GET "${currentBaseUrl}/api/v1/social/user/:email/synced-profile"
-        Returns user details including:
-        • "isVerified": true/false (Blue Tick Verification status controlled by Admin!)
-        • "followersCount", "followingCount", "totalLikes"
-        • "bio", "avatarUrl"
-        • "socialLinks": { "instagram", "youtube", "facebook", "website", "whatsapp" }
+        Returns exact real server counts & details (NEVER fake or cache stale local numbers):
+        • "user.id", "user.name", "user.username", "avatarUrl", "bio", "socialLinks", "isVerified"
+        • "followersCount", "followingCount", "postsCount"
+        • "totalLikes", "totalComments", "totalShares", "totalSaves", "totalViews"
+        • "unreadNotificationsCount", "unreadChatsCount"
+        • "uploadedMedia", "savedMediaIds", "likedMediaIds", "followers", "following", "notifications", "chatThreads"
 
    B. ACTIVE VIDEO REELS FEED & MULTI-QUALITY STREAMER:
-      - Fetch Live Feed: GET "${currentBaseUrl}/api/videos/feed"
-        (Returns real uploaded MP4 media objects with URLs, captions, creator details, views, and counts)
+      - Fetch Live Feed: GET "${currentBaseUrl}/api/videos/feed?userId=user@gmail.com"
+        (Returns real uploaded MP4 media objects with URLs, captions, creator details, views, and real counts)
       - Map each item dynamically in your video list:
         • Video Resource: item.videoUrl
         • Thumbnail/Preview: item.thumbnailUrl
         • Multi-Quality Video Streams (260p, 360p, 460p, 720p, 1080p, Auto):
-          - "item.qualities": Array of available resolutions with direct stream URLs:
-            [{ "quality": "1080p", "label": "1080p Full HD", "url": "..." }, { "quality": "720p", "label": "720p HD", "url": "..." }, { "quality": "460p", "label": "460p Standard", "url": "..." }, { "quality": "360p", "label": "360p Data Saver", "url": "..." }, { "quality": "260p", "label": "260p Super Saver", "url": "..." }]
-          - "item.qualityUrls": Map of direct streaming URLs:
-            • 1080p (Full HD): item.qualityUrls["1080p"]
-            • 720p (HD High Quality): item.qualityUrls["720p"]
-            • 460p (Standard / 480p): item.qualityUrls["460p"]
-            • 360p (Data Saver): item.qualityUrls["360p"]
-            • 260p (Super Saver / 240p): item.qualityUrls["260p"]
-            • Auto: item.qualityUrls["auto"]
-          - Video Quality Switcher UI: Add a quality modal/gear icon on the video player in Masti Video App so users can change video quality (कम / ज्यादा - 260p, 360p, 460p, 720p, 1080p). When changed, switch the player source and restore current position with seekTo(currentPosition).
-        • Creator DP/Avatar: item.profile.avatarUrl (shows initials fallback if image fails)
-        • Creator Name & ID: item.profile.name & item.profile.id
-        • Blue Tick Status: item.profile.isVerified (display verified badge if true)
-        • Social Stats: item.social.likes, item.social.comments, item.social.shares, item.social.saves
-        • Likes State: item.social.isLiked, item.social.isFollowingCreator, item.social.isBookmarked
+          - "item.qualities": Array of available resolutions with direct stream URLs
+          - "item.qualityUrls": Map of direct streaming URLs ("1080p", "720p", "460p", "360p", "260p", "auto")
+          - Video Quality Switcher UI: Only show qualities present in item.qualities (default to "auto" when variants are still pending). When changed, switch source and seekTo(currentPosition).
+        • Creator DP/Avatar & Profile: item.profile.avatarUrl, item.profile.name, item.profile.username, item.profile.id, item.profile.bio, item.profile.followersCount, item.profile.followingCount, item.profile.isVerified
+        • Real Social Counts (Always read directly from server): item.social.views, item.social.likes, item.social.comments, item.social.shares, item.social.saves
+        • Per-User Active State: item.social.isLiked, item.social.isFollowingCreator, item.social.isBookmarked
 
-   C. SOCIAL INTERACTIONS (LIKE, COMMENT, FOLLOW, SAVE/BOOKMARK, SHARE):
+   C. VIEWS, LIKE, COMMENT, FOLLOW, SAVE/BOOKMARK & SHARE (EXACT SERVER COUNTS):
+      - Record Video View: POST "${currentBaseUrl}/api/v1/social/view" (or POST "${currentBaseUrl}/api/videos/view")
+        Payload: { "mediaId": "video_id", "viewerId": "user@gmail.com" }
+        Returns: { "success": true, "viewsCount": number } (Call when video starts playing and update UI count to exact viewsCount returned)
       - Like/Unlike Video: POST "${currentBaseUrl}/api/v1/social/like"
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "userName": "User Name" }
         Returns: { "success": true, "isLiked": true/false, "likesCount": number }
       - Post Live Comment: POST "${currentBaseUrl}/api/v1/social/comment"
-        Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "userName": "User Name", "comment": "Amazing dance!" }
+        Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "userName": "User Name", "userAvatar": "optional_url", "comment": "Amazing dance!" }
+        Returns: { "success": true, "commentsCount": number, "comment": {...} }
       - Load Comments: GET "${currentBaseUrl}/api/v1/social/comments/:mediaId"
         Returns: { "success": true, "commentsCount": number, "comments": [...] }
-      - Follow Creator: POST "${currentBaseUrl}/api/v1/social/follow"
-        Payload: { "followerId": "follower_email_or_id", "followingId": "target_creator_id" }
-        Returns: { "success": true, "isFollowing": true/false, "followersCount": number }
+      - Follow / Unfollow Creator: POST "${currentBaseUrl}/api/v1/social/follow"
+        Payload: { "followerId": "my_email_or_id", "followingId": "target_creator_id" }
+        Returns: { "success": true, "isFollowing": true/false, "followersCount": number, "followingCount": number }
+      - Get Followers / Following Lists:
+        GET "${currentBaseUrl}/api/v1/social/followers/:userId" & GET "${currentBaseUrl}/api/v1/social/following/:userId"
       - Save / Bookmark Video: POST "${currentBaseUrl}/api/v1/social/bookmark"
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com" }
         Returns: { "success": true, "isBookmarked": true/false, "savesCount": number }
       - Fetch Bookmarked Videos: GET "${currentBaseUrl}/api/v1/social/bookmarks/:email"
-        Returns: { "success": true, "count": number, "bookmarks": [...] } (All saved videos with streaming links & creator info)
+        Returns: { "success": true, "count": number, "bookmarks": [...] }
       - Share Tracking: POST "${currentBaseUrl}/api/v1/social/share"
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "platform": "whatsapp" | "facebook" | "direct" }
         Returns: { "success": true, "sharesCount": number }
@@ -259,9 +260,8 @@ export const ConnectHub: React.FC = () => {
         Type: multipart/form-data
         Parameters:
         • "files" (or "video" on /api/videos/upload) (the MP4/image file)
-        • "userEmail" (uploader's email)
-        • "title" (video title)
-        • "description" (optional description / hashtags)
+        • "userEmail" (uploader's email), "userId" (uploader's ID), "userName" (uploader's name), "userAvatar" (uploader's DP)
+        • "title" (video title), "description" (optional description / hashtags)
         • Optional: "width", "height", "duration"
         Returns: { "success": true, "videoUrl": "...", "thumbnailUrl": "...", "width": number, "height": number, "sourceShortSide": number, "qualityStatus": "pending" | "ready", "qualities": [...], "qualityUrls": {...} }
       - Note on Quality Variants (260p, 360p, 460p, 720p, 1080p):
@@ -293,11 +293,18 @@ export const ConnectHub: React.FC = () => {
       - Search All: GET "${currentBaseUrl}/api/v1/search?query=dance&type=all"
         Returns: { "success": true, "videos": [...], "users": [...], "hashtags": [...] }
 
-   G. REAL-TIME LIVE 1-ON-1 CHAT:
+   G. REAL-TIME LIVE 1-ON-1 CHAT & NOTIFICATIONS:
       - Send Message: POST "${currentBaseUrl}/api/v1/social/chat/send"
-        Payload: { "senderId": "my_email", "receiverId": "their_email", "message": "Hello!" }
+        Payload: { "senderId": "my_email", "senderName": "My Name", "receiverId": "their_email", "message": "Hello!" }
+      - Get Chat Threads List: GET "${currentBaseUrl}/api/v1/social/chat/threads/:my_email"
+        Returns: { "success": true, "threads": [...] }
       - Get Conversation: GET "${currentBaseUrl}/api/v1/social/chat/conversation?user1=my_email&user2=their_email"
         Returns: { "success": true, "messages": [...] }
+      - Get Real Notifications (Likes, Comments, Follows, Shares, Chats): GET "${currentBaseUrl}/api/v1/social/notifications/:my_email"
+        Returns: { "success": true, "unreadCount": number, "count": number, "data": [...] }
+      - Mark Notification Read / Read All:
+        POST "${currentBaseUrl}/api/v1/social/notifications/read/:notificationId" (with x-user-id)
+        POST "${currentBaseUrl}/api/v1/social/notifications/read-all/:my_email"
 
    H. REAL-TIME AUDIO & VIDEO CALLING (WEBRTC SIGNALLING):
       - Initiate/Ringing: POST "${currentBaseUrl}/api/v1/social/call"
@@ -318,6 +325,7 @@ export const ConnectHub: React.FC = () => {
         • "testMode": true/false
 
 3. INTEGRATION DIRECTIVES:
+   - Single Source of Truth: NEVER hardcode, mock, or locally increment counts in UI state! Always display the exact counts ("viewsCount", "likesCount", "commentsCount", "sharesCount", "savesCount", "followersCount", "followingCount", "unreadCount") returned by MastiBase APIs, and re-fetch/sync with MastiBase on screen focus or pull-to-refresh so Masti Video App and MastiBase ALWAYS show identical real numbers.
    - Ensure to handle null/missing data states gracefully (use loaders & fallbacks).
    - Display the Blue Tick Verification Badge dynamically beside creator profiles based on the "isVerified" boolean field.
    - Replace all static, local, or placeholder mockup data across your app's screens with the real API responses fetched using the above endpoints!`;
