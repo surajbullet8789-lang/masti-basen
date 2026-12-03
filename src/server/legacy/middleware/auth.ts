@@ -1,6 +1,5 @@
 // @ts-nocheck
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { Request, Response, NextFunction } from '../shims/express';
 import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';
@@ -8,30 +7,80 @@ import { User } from '@/legacy-app/types';
 import { verifyFirebaseIdToken } from '../services/firebaseVerify';
 
 const LOCAL_JWT_SECRET_FILE = '/tmp/mastibase_jwt_secret';
+let cachedJwtSecret: string | null = null;
 
-function loadOrCreateJwtSecret(): string {
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+export function getJwtSecret(): string {
   const envSecret = process.env['JWT_SECRET'];
   if (envSecret && envSecret.trim()) {
     return envSecret.trim();
   }
+  if (cachedJwtSecret) {
+    return cachedJwtSecret;
+  }
+
+  // On Lovable Cloud / Cloudflare Workers, derive a consistent 256-bit secret across all edge isolates
+  // from the server-side Supabase service role key when JWT_SECRET is not explicitly configured.
+  const serviceRoleKey = process.env['SUPABASE_SERVICE_ROLE_KEY'];
+  if (serviceRoleKey && serviceRoleKey.trim()) {
+    const derived = sha256(new TextEncoder().encode(`mastibase-jwt:${serviceRoleKey.trim()}`));
+    cachedJwtSecret = bytesToHex(derived);
+    return cachedJwtSecret;
+  }
+
+  // Local Node fallback: lazily persist secret in /tmp if node:fs is available
+  let nodeFs: any = null;
   try {
-    if (fs.existsSync(LOCAL_JWT_SECRET_FILE)) {
-      const saved = fs.readFileSync(LOCAL_JWT_SECRET_FILE, 'utf-8').trim();
-      if (saved) return saved;
+    const getBuiltin = (process as any)?.getBuiltinModule;
+    if (typeof getBuiltin === 'function') {
+      nodeFs = getBuiltin('node:fs');
     }
   } catch {
-    // Ignore read errors and generate a fresh secret
+    nodeFs = null;
   }
-  const generated = crypto.randomBytes(32).toString('hex');
+
+  if (nodeFs) {
+    try {
+      if (nodeFs.existsSync(LOCAL_JWT_SECRET_FILE)) {
+        const saved = String(nodeFs.readFileSync(LOCAL_JWT_SECRET_FILE, 'utf-8') || '').trim();
+        if (saved) {
+          cachedJwtSecret = saved;
+          return saved;
+        }
+      }
+    } catch {
+      // Ignore read errors
+    }
+  }
+
+  const randomBytes = new Uint8Array(32);
   try {
-    fs.writeFileSync(LOCAL_JWT_SECRET_FILE, generated, { mode: 0o600 });
+    globalThis.crypto.getRandomValues(randomBytes);
   } catch {
-    // Ignore write errors in read-only environments
+    for (let i = 0; i < randomBytes.length; i++) {
+      randomBytes[i] = Math.floor(Math.random() * 256);
+    }
   }
+  const generated = bytesToHex(randomBytes);
+
+  if (nodeFs) {
+    try {
+      nodeFs.writeFileSync(LOCAL_JWT_SECRET_FILE, generated, { mode: 0o600 });
+    } catch {
+      // Ignore write errors in read-only environments
+    }
+  }
+
+  cachedJwtSecret = generated;
   return generated;
 }
-
-export const JWT_SECRET = loadOrCreateJwtSecret();
 
 export interface AuthenticatedRequest extends Request {
   user?: User;
@@ -51,7 +100,7 @@ export async function resolveUserFromAuth(tokenOrKey: string): Promise<User | un
 
   // 2. Try verifying as internal MastiBase JWT
   try {
-    const decoded = jwt.verify(tokenOrKey, JWT_SECRET) as { id?: string; email?: string; firebaseUid?: string };
+    const decoded = jwt.verify(tokenOrKey, getJwtSecret()) as { id?: string; email?: string; firebaseUid?: string };
     if (decoded?.id) {
       const user = db.findUserByIdentifier(decoded.id);
       if (user) return user;
@@ -65,7 +114,7 @@ export async function resolveUserFromAuth(tokenOrKey: string): Promise<User | un
       if (user) return user;
     }
   } catch {
-    // Not signed by our internal JWT_SECRET; continue to Firebase ID token verification
+    // Not signed by our internal JWT secret; continue to Firebase ID token verification
   }
 
   // 3. Cryptographically verify Firebase ID Token via RS256 + Google JWKs
