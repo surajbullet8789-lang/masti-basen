@@ -261,6 +261,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  const parseJsonResponse = async (res: Response): Promise<any> => {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return {
+        success: false,
+        error: `Server returned non-JSON response (HTTP ${res.status})`
+      };
+    }
+  };
+
   const loginWithFirebase = async (
     firebaseIdToken: string,
     email?: string,
@@ -281,7 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })
       });
 
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (res.ok && data.success && data.token && data.user) {
         persistSession(data.token, data.user);
         return {
@@ -289,7 +301,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           recoveredAccount: Boolean(data.recoveredAccount)
         };
       }
-      return { success: false, error: data.error || 'Firebase authentication failed' };
+      return { success: false, error: data.error || `Firebase authentication failed (HTTP ${res.status})` };
     } catch (err: any) {
       return { success: false, error: err.message || 'Network error during Firebase login' };
     }
@@ -332,7 +344,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: cleanEmail, password })
           });
-          const data = await res.json();
+          const data = await parseJsonResponse(res);
           if (res.ok && data.success && data.token && data.user) {
             persistSession(data.token, data.user);
             return { success: true };
@@ -416,7 +428,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: cleanName, email: cleanEmail, password })
           });
-          const data = await res.json();
+          const data = await parseJsonResponse(res);
           if (res.ok && data.success && data.token && data.user) {
             persistSession(data.token, data.user);
             return { success: true };
