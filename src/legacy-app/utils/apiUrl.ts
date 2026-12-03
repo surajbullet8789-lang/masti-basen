@@ -12,17 +12,34 @@ export const DEFAULT_MASTI_CLOUD_URL = PUBLIC_SERVER_URL;
 export const DEFAULT_MASTI_API_KEY = '';
 export const MASTER_ADMIN_EMAIL = '';
 
+const isStaleOrDeadHost = (url: string): boolean => {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes('://masti-base.lovable.app') ||
+    lower.includes('.replit.app') ||
+    lower.includes('rajkalifacts')
+  );
+};
+
 export const getApiBaseUrl = (): string => {
   if (typeof window !== 'undefined') {
     const custom = localStorage.getItem('mb_custom_server_url')?.trim();
     if (custom) {
-      return custom.replace(/\/+$/, '');
+      const normalized = custom.replace(/\/+$/, '');
+      if (isStaleOrDeadHost(normalized) || normalized === window.location.origin) {
+        localStorage.removeItem('mb_custom_server_url');
+      } else {
+        return normalized;
+      }
     }
   }
 
   const envUrl = ((import.meta as any).env?.VITE_API_BASE_URL as string)?.trim();
   if (envUrl) {
-    return envUrl.replace(/\/+$/, '');
+    const normalized = envUrl.replace(/\/+$/, '');
+    if (!isStaleOrDeadHost(normalized)) {
+      return normalized;
+    }
   }
 
   return '';
