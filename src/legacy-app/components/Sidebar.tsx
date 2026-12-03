@@ -42,24 +42,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   totalMediaCount,
   onOpenAuth
 }) => {
-  const { isAdmin, isAuthenticated, user, loginWithGoogle, logout } = useAuth();
-  const [adminLoading, setAdminLoading] = useState(false);
+  const { isAdmin, isAuthenticated, user, logout } = useAuth();
 
-  const handleQuickAdminLogin = async () => {
-    setAdminLoading(true);
-    try {
-      const res = await loginWithGoogle('rajkalikumar8789@gmail.com', 'Raj Kali Kumar');
-      if (res.success) {
-        onTabChange('admin');
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setAdminLoading(false);
-    }
-  };
-
-  const navItems = [
+  const baseNavItems = [
     {
       id: 'overview' as ActiveTab,
       label: 'Overview',
@@ -105,14 +90,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Withdrawal Request',
       icon: IndianRupee,
       tag: 'Payouts'
-    },
-    {
-      id: 'admin' as ActiveTab,
-      label: 'Admin Console',
-      icon: Shield,
-      tag: isAdmin ? 'Active' : 'Admin Login'
     }
   ];
+
+  const navItems = isAuthenticated
+    ? [
+        ...baseNavItems,
+        {
+          id: 'admin' as ActiveTab,
+          label: 'Admin Console',
+          icon: Shield,
+          tag: isAdmin ? 'Super Admin' : 'My Panel'
+        }
+      ]
+    : baseNavItems;
 
   const handleSelect = (tab: ActiveTab) => {
     onTabChange(tab);
@@ -241,72 +232,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               </div>
 
-              {!isAdmin ? (
+              <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-[10px]">
+                <span className="text-emerald-400 font-semibold flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  {isAdmin ? 'Admin Active' : 'My Console Ready'}
+                </span>
                 <button
                   type="button"
-                  onClick={handleQuickAdminLogin}
-                  disabled={adminLoading}
-                  className="w-full flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black text-xs transition-all shadow-md active:scale-95 cursor-pointer"
+                  onClick={() => handleSelect('admin')}
+                  className="text-amber-400 hover:underline font-bold"
                 >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>{adminLoading ? 'Switching...' : '👑 Switch to Admin Account'}</span>
+                  Open Console →
                 </button>
-              ) : (
-                <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-[10px]">
-                  <span className="text-emerald-400 font-semibold flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                    Admin Active
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleSelect('admin')}
-                    className="text-amber-400 hover:underline font-bold"
-                  >
-                    Open Console →
-                  </button>
-                </div>
-              )}
+              </div>
             </div>
           ) : (
-            <div className="p-3 rounded-2xl bg-gradient-to-b from-amber-500/10 via-slate-900 to-slate-900 border border-amber-500/30 space-y-2.5">
+            <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
                   <Shield className="w-3.5 h-3.5" />
-                  <span>Admin Login</span>
+                  <span>Firebase Account</span>
                 </span>
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-amber-500 text-slate-950">
-                  Owner
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-500/20 text-indigo-300">
+                  Private
                 </span>
               </div>
 
-              {/* 1-Click Admin Login Button */}
-              <button
-                type="button"
-                onClick={handleQuickAdminLogin}
-                disabled={adminLoading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs transition-all shadow-lg shadow-amber-500/20 active:scale-95 cursor-pointer"
-                title="1-Click Admin Login (Raj Kali Kumar)"
-              >
-                <Shield className="w-4 h-4 text-slate-950" />
-                <span>{adminLoading ? 'Logging in as Admin...' : '👑 Admin Login (Raj Kali Kumar)'}</span>
-              </button>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                Apne Gmail se Sign In karein. Har account ka media, wallet aur API key alag rahega.
+              </p>
 
               <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                 <button
                   type="button"
                   onClick={() => onOpenAuth?.('login')}
-                  className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all cursor-pointer"
+                  className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all cursor-pointer"
                 >
-                  <LogIn className="w-3.5 h-3.5 text-indigo-400" />
+                  <LogIn className="w-3.5 h-3.5" />
                   <span>Sign In</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSelect('account')}
-                  className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all cursor-pointer"
+                  onClick={() => onOpenAuth?.('register')}
+                  className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all cursor-pointer"
                 >
-                  <Mail className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Gmail Hub</span>
+                  <Mail className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Register</span>
                 </button>
               </div>
             </div>

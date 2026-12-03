@@ -21,10 +21,12 @@ import {
   Sparkles,
   TrendingUp,
   Plus,
-  Camera
+  Camera,
+  Calendar,
+  Lock
 } from 'lucide-react';
 import { UserMonetizationCard } from './UserMonetizationCard.js';
-import { CustomAdMobUnit, MonetizationData, PromotionRequest } from '../types.js';
+import { CustomAdMobUnit, MonetizationData, PromotionRequest, TransactionHistoryEntry } from '../types.js';
 
 const resizeAvatarFile = (file: File): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -69,9 +71,10 @@ interface AdminUserItem {
 }
 
 export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ onNavigateToPayouts }) => {
-  const { user: authUser, updateSessionUser } = useAuth();
+  const { user: authUser, isAdmin, updateSessionUser } = useAuth();
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [promotionRequests, setPromotionRequests] = useState<PromotionRequest[]>([]);
+  const [transactionHistory, setTransactionHistory] = useState<TransactionHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<any>(null);
   const [payoutsSummary, setPayoutsSummary] = useState<{ pendingCount: number; pendingAmount: number; totalCount: number }>({
@@ -167,31 +170,34 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
   const loadAdminData = async () => {
     setLoading(true);
     try {
-      const [res, promRes, admobRes, payoutRes] = await Promise.all([
-        api.getAdminOverview(),
-        api.getPromotionRequests(),
-        api.getAdMobConfig(),
-        api.getPayoutRequests().catch(() => ({ success: false, data: [] }))
+      const [overviewRes, promRes, admobRes, payoutRes, txHistoryRes] = await Promise.all([
+        isAdmin ? api.getAdminOverview() : api.getMyConsoleData(),
+        isAdmin ? api.getPromotionRequests().catch(() => ({ success: false, data: [] })) : Promise.resolve({ success: true, data: [] }),
+        api.getAdMobConfig().catch(() => ({ success: false })),
+        api.getPayoutRequests().catch(() => ({ success: false, data: [] })),
+        api.getTransactionHistory().catch(() => ({ success: false, data: [] }))
       ]);
-      if (res.success && res.data) {
-        const loadedUsers: AdminUserItem[] = res.data.users || [];
+      if (overviewRes.success && overviewRes.data) {
+        const loadedUsers: AdminUserItem[] = overviewRes.data.users || [];
         setUsers(loadedUsers);
-        setStats(res.data.stats || null);
-        const adminRec =
+        setStats(overviewRes.data.stats || null);
+        const selfOrAdminRec =
           loadedUsers.find(u => authUser?.id && u.id === authUser.id) ||
-          loadedUsers.find(u => u.role === 'admin') ||
+          (isAdmin ? loadedUsers.find(u => u.role === 'admin') : loadedUsers[0]) ||
           authUser;
-        if (adminRec) {
-          setAdminTargetId(adminRec.id || '');
-          setAdminUserId(adminRec.id || '');
-          setAdminName(adminRec.name || '');
-          setAdminUsername((adminRec as any).username || '');
-          setAdminAvatarUrl((adminRec as any).avatarUrl || '');
-          setAdminBio((adminRec as any).bio || '');
+        if (selfOrAdminRec) {
+          setAdminTargetId(selfOrAdminRec.id || '');
+          setAdminUserId(selfOrAdminRec.id || '');
+          setAdminName(selfOrAdminRec.name || '');
+          setAdminUsername((selfOrAdminRec as any).username || '');
+          setAdminAvatarUrl((selfOrAdminRec as any).avatarUrl || '');
+          setAdminBio((selfOrAdminRec as any).bio || '');
         }
       }
       if (promRes.success && promRes.data) {
         setPromotionRequests(promRes.data || []);
+      } else {
+        setPromotionRequests([]);
       }
       if (payoutRes && payoutRes.success && Array.isArray(payoutRes.data)) {
         const pending = payoutRes.data.filter((p: any) => p.status === 'pending');
@@ -200,6 +206,11 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           pendingAmount: pending.reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0),
           totalCount: payoutRes.data.length
         });
+      }
+      if (txHistoryRes && txHistoryRes.success && Array.isArray(txHistoryRes.data)) {
+        setTransactionHistory(txHistoryRes.data);
+      } else {
+        setTransactionHistory([]);
       }
       if (admobRes && (admobRes.success || admobRes.data)) {
         const loaded = normalizeLoadedAdmob(admobRes.data || admobRes);
@@ -314,22 +325,25 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
     if (e) e.preventDefault();
     const target = adminTargetId || authUser?.id;
     if (!target) {
-      showToast('error', 'Admin Missing', 'Admin account load nahi hua hai.');
+      showToast('error', 'Account Missing', 'Account load nahi hua hai.');
       return;
     }
     if (!adminUserId.trim()) {
-      showToast('error', 'User ID Required', 'Admin User ID khali nahi reh sakta.');
+      showToast('error', 'User ID Required', 'User ID khali nahi reh sakta.');
       return;
     }
     setSavingAdminProfile(true);
     try {
-      const res = await api.updateUserIdentity(target, {
+      const identityPayload = {
         newUserId: adminUserId.trim(),
         name: adminName.trim(),
         username: adminUsername.trim(),
         avatarUrl: adminAvatarUrl.trim(),
         bio: adminBio.trim(),
-      });
+      };
+      const res = isAdmin
+        ? await api.updateUserIdentity(target, identityPayload)
+        : await api.updateSelfIdentity(identityPayload);
       if (res.success && res.user) {
         const updated = res.user;
         setAdminTargetId(updated.id);
@@ -353,9 +367,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               : u
           )
         );
-        showToast('success', 'Admin ID & DP Updated', 'MastiBase Admin User ID aur DP save ho gaya!');
+        showToast('success', 'ID & DP Updated', 'Aapka User ID aur DP save ho gaya!');
       } else {
-        showToast('error', 'Update Failed', res.error || 'Admin profile update nahi ho saka.');
+        showToast('error', 'Update Failed', res.error || 'Profile update nahi ho saka.');
       }
     } catch (err: any) {
       showToast('error', 'Error', err.message || 'Update failed');
@@ -366,7 +380,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
 
   useEffect(() => {
     loadAdminData();
-  }, []);
+  }, [authUser?.id, isAdmin]);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto overflow-x-hidden">
@@ -375,39 +389,43 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-xs font-semibold mb-2">
             <Shield className="w-3.5 h-3.5 text-amber-400" />
-            <span>Super Administrator Mode</span>
+            <span>{isAdmin ? 'Super Administrator Mode' : `Personal Admin Console • ${authUser?.email || 'My Gmail'}`}</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-            Masti Bash Admin Console
+            {isAdmin ? 'Masti Bash Admin Console' : `${authUser?.name || 'My'} Personal Console`}
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            System-wide user accounts, global media audits, and cloud storage engine metrics.
+            {isAdmin
+              ? 'System-wide user accounts, global media audits, and cloud storage engine metrics.'
+              : 'Har Gmail login ka apna secure aur alag Admin Console: yahan sirf aapka apna media, User ID/DP, payout status aur permanent transaction history dikhta hai.'}
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
-          <button
-            onClick={async () => {
-              if (confirm('Kya aap sabhi sample/fake accounts ko delete karna chahte hain? Sirf aapka aur asli users ka data bachega.')) {
-                try {
-                  const res = await api.purgeFakeUsers();
-                  if (res.success) {
-                    showToast('success', 'Cleaned!', res.message);
-                    loadAdminData();
-                  } else {
-                    showToast('error', 'Failed', res.error || 'Could not purge fake accounts');
+          {isAdmin && (
+            <button
+              onClick={async () => {
+                if (confirm('Kya aap sabhi sample/fake accounts ko delete karna chahte hain? Sirf aapka aur asli users ka data bachega.')) {
+                  try {
+                    const res = await api.purgeFakeUsers();
+                    if (res.success) {
+                      showToast('success', 'Cleaned!', res.message);
+                      loadAdminData();
+                    } else {
+                      showToast('error', 'Failed', res.error || 'Could not purge fake accounts');
+                    }
+                  } catch (e: any) {
+                    showToast('error', 'Error', e.message);
                   }
-                } catch (e: any) {
-                  showToast('error', 'Error', e.message);
                 }
-              }
-            }}
-            className="flex items-center gap-1.5 px-3 py-2 bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-700/50 rounded-xl text-xs font-bold transition-all"
-            title="Clean all sample/fake user accounts"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clean Sample Accounts</span>
-          </button>
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-700/50 rounded-xl text-xs font-bold transition-all"
+              title="Clean all sample/fake user accounts"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clean Sample Accounts</span>
+            </button>
+          )}
 
           <button
             onClick={loadAdminData}
@@ -428,8 +446,12 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               <Users className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-xs text-slate-400 font-medium">Registered Accounts</span>
-              <h3 className="text-2xl font-bold text-white mt-0.5">{stats.totalUsers}</h3>
+              <span className="text-xs text-slate-400 font-medium">
+                {isAdmin ? 'Registered Accounts' : 'Personal Account'}
+              </span>
+              <h3 className="text-2xl font-bold text-white mt-0.5">
+                {isAdmin ? stats.totalUsers : 1}
+              </h3>
             </div>
           </div>
 
@@ -438,7 +460,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               <Film className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-xs text-slate-400 font-medium">Total Video Streams</span>
+              <span className="text-xs text-slate-400 font-medium">
+                {isAdmin ? 'Total Video Streams' : 'My Video Streams'}
+              </span>
               <h3 className="text-2xl font-bold text-white mt-0.5">{stats.totalVideos}</h3>
             </div>
           </div>
@@ -448,14 +472,16 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               <ImageIcon className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-xs text-slate-400 font-medium">Total Image Assets</span>
+              <span className="text-xs text-slate-400 font-medium">
+                {isAdmin ? 'Total Image Assets' : 'My Image Assets'}
+              </span>
               <h3 className="text-2xl font-bold text-white mt-0.5">{stats.totalImages}</h3>
             </div>
           </div>
         </div>
       )}
 
-      {/* Creator Withdrawal Requests Quick Access Banner */}
+      {/* Withdrawal Requests & Permanent History Quick Access Banner */}
       <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-violet-950/70 via-slate-900 to-indigo-950/70 border border-violet-500/30 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-violet-600/20 text-violet-400 border border-violet-500/30 flex items-center justify-center shrink-0">
@@ -464,7 +490,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-sm sm:text-base font-bold text-white">
-                Creator Withdrawal Requests (Bank Details & UPI)
+                {isAdmin
+                  ? 'Creator Withdrawal Requests & Permanent History'
+                  : 'My Withdrawal Requests & Permanent History'}
               </h3>
               {payoutsSummary.pendingCount > 0 ? (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
@@ -477,7 +505,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
               )}
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Masti Video creators ke Bank Account Number, Bank Name, IFSC (FCI), Naam aur UPI ID ke sath live withdrawal requests.
+              {isAdmin
+                ? 'Masti Video creators ke Bank, IFSC, UPI aur PAN Card details ke sath live withdrawal requests & naam-wise permanent history.'
+                : 'Aapke apne Bank/UPI/PAN withdrawal requests aur approved transaction history (Date, Month, Year ke sath).'}
               {payoutsSummary.pendingAmount > 0 && (
                 <strong className="text-rose-400 ml-1">
                   Pending: ₹{payoutsSummary.pendingAmount.toFixed(2)}
@@ -495,14 +525,14 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           }}
           className="flex items-center justify-center gap-2 px-4 py-2.5 bg-violet-600 hover:bg-violet-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-violet-600/30 transition-all shrink-0 cursor-pointer"
         >
-          <span>Open Withdrawal Requests</span>
+          <span>{isAdmin ? 'Open Withdrawal & History' : 'Open My Withdrawals'}</span>
           <span className="px-1.5 py-0.5 rounded-md bg-violet-800 text-[10px] font-mono font-black">
             {payoutsSummary.pendingCount}
           </span>
         </button>
       </div>
 
-      {/* Admin Profile (User ID & DP) Control Card */}
+      {/* Profile (User ID & DP) Control Card */}
       <form
         onSubmit={handleSaveAdminIdentity}
         className="p-4 sm:p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-purple-950/30 border border-purple-500/30 shadow-xl space-y-4"
@@ -514,7 +544,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                 {adminAvatarUrl ? (
                   <img
                     src={adminAvatarUrl}
-                    alt={adminName || 'Admin DP'}
+                    alt={adminName || 'Profile DP'}
                     className="w-full h-full object-cover"
                     onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
                   />
@@ -551,9 +581,11 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
             </div>
 
             <div className="min-w-0">
-              <h3 className="text-base font-bold text-white">MastiBase Admin User ID &amp; DP</h3>
+              <h3 className="text-base font-bold text-white">
+                {isAdmin ? 'MastiBase Admin User ID & DP' : 'My Profile User ID & DP'}
+              </h3>
               <p className="text-xs text-slate-400">
-                Yahan se aap Admin ka User ID, Name, Username, Bio aur DP photo change karke save kar sakte hain.
+                Yahan se aap apna User ID, Name, Username, Bio aur DP photo change karke save kar sakte hain.
               </p>
             </div>
           </div>
@@ -564,40 +596,40 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
             className="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-purple-600/30 transition-all w-full sm:w-auto shrink-0 disabled:opacity-50"
           >
             {savingAdminProfile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-            <span>{savingAdminProfile ? 'Saving...' : 'Save Admin ID & DP'}</span>
+            <span>{savingAdminProfile ? 'Saving...' : 'Save ID & DP'}</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin User ID</label>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">User ID</label>
             <input
               type="text"
               value={adminUserId}
               onChange={(e) => setAdminUserId(e.target.value)}
-              placeholder="usr_rajkali_owner"
+              placeholder="usr_my_id"
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-amber-300 focus:outline-none focus:border-purple-500"
             />
           </div>
 
           <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Display Name</label>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Display Name</label>
             <input
               type="text"
               value={adminName}
               onChange={(e) => setAdminName(e.target.value)}
-              placeholder="Raj Kali Kumar"
+              placeholder="Your Name"
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500"
             />
           </div>
 
           <div>
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Username</label>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Username</label>
             <input
               type="text"
               value={adminUsername}
               onChange={(e) => setAdminUsername(e.target.value)}
-              placeholder="rajkalikumar"
+              placeholder="username"
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-purple-500"
             />
           </div>
@@ -623,19 +655,20 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           </div>
 
           <div className="sm:col-span-2 lg:col-span-4">
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Admin Bio</label>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1">Bio</label>
             <input
               type="text"
               value={adminBio}
               onChange={(e) => setAdminBio(e.target.value)}
-              placeholder="Masti Video Creator & Official Admin"
+              placeholder="Masti Video Creator"
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:border-purple-500"
             />
           </div>
         </div>
       </form>
 
-      {/* Google AdMob & Creator Monetization Master Control Panel */}
+      {/* Google AdMob & Creator Monetization Master Control Panel (Super Admin only) */}
+      {isAdmin && (
       <form
         onSubmit={handleSaveAdmob}
         className="p-4 sm:p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40 border border-indigo-500/30 shadow-xl space-y-5"
@@ -944,49 +977,140 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           </button>
         </div>
       </form>
+      )}
 
-      {/* Registered Users Table */}
+      {/* Personal Permanent Transaction History Preview (All Logged-In Users) */}
+      <div className="p-4 sm:p-6 rounded-2xl bg-slate-900 border border-emerald-500/25 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Calendar className="w-5 h-5 text-emerald-400" />
+              <span>
+                {isAdmin ? 'Permanent Approved Transaction History (Recent)' : 'My Approved Transaction History (Permanent)'}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                <Lock className="w-3 h-3" />
+                Non-Deletable
+              </span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {isAdmin
+                ? 'Naam-wise alag-alag list aur poora Date, Month, Year ledger dekhne ke liye Withdrawal & History kholein.'
+                : 'Aapke approve hue withdrawals Date, Month, Year aur PAN card detail ke sath hamesha save rehte hain.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (onNavigateToPayouts) onNavigateToPayouts();
+              else window.location.hash = 'payouts';
+            }}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold self-start sm:self-auto cursor-pointer"
+          >
+            View By Name List ({transactionHistory.length}) →
+          </button>
+        </div>
+
+        {transactionHistory.length === 0 ? (
+          <div className="p-5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
+            Abhi tak koi approved withdrawal transaction record nahi hua hai.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {transactionHistory.slice(0, 4).map((tx) => {
+              const displayName = (tx.userName && tx.userName.trim()) || tx.accountHolderName || 'Masti Creator';
+              return (
+              <div key={tx.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-lg border border-emerald-500/40 overflow-hidden bg-slate-900 flex items-center justify-center text-[10px] font-black text-emerald-300 shrink-0">
+                      {tx.avatarUrl ? (
+                        <img
+                          src={tx.avatarUrl}
+                          alt={displayName}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName)}`;
+                          }}
+                        />
+                      ) : (
+                        displayName.charAt(0).toUpperCase()
+                      )}
+                    </span>
+                    <span className="font-bold text-white truncate">{displayName}</span>
+                  </div>
+                  <span className="font-mono font-black text-emerald-400 shrink-0">₹{Number(tx.amount).toFixed(2)}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                  <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                    {tx.day} {tx.month} {tx.year}
+                  </span>
+                  {tx.panNumber && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono">
+                      PAN: {tx.panNumber}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-500 font-mono truncate">
+                  {tx.accountInfo} • Ref: {tx.transactionRef}
+                </div>
+              </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Account Table: Super Admin sees all/monetized users; Personal Console shows ONLY self read-only */}
       <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h3 className="text-base font-bold text-white flex items-center gap-2">
             <Users className="w-5 h-5 text-indigo-400" />
             <span>
-              {userMonetizeFilter === 'monetized' ? 'Monetize Enabled Accounts' : 'All Registered Users & Roles'}
+              {!isAdmin
+                ? 'My Personal Account & Monetization Summary'
+                : userMonetizeFilter === 'monetized'
+                ? 'Monetize Enabled Accounts'
+                : 'All Registered Users & Roles'}
             </span>
           </h3>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setUserMonetizeFilter('monetized')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                userMonetizeFilter === 'monetized'
-                  ? 'bg-emerald-600 text-slate-950 shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Monetize Enabled ({users.filter(u => u.monetization?.isEnabled === true || u.monetization?.monetizationStatus === 'active' || u.monetization?.monetizationStatus === 'approved').length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setUserMonetizeFilter('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                userMonetizeFilter === 'all'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              All Users ({users.length})
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setUserMonetizeFilter('monetized')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  userMonetizeFilter === 'monetized'
+                    ? 'bg-emerald-600 text-slate-950 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Monetize Enabled ({users.filter(u => u.monetization?.isEnabled === true || u.monetization?.monetizationStatus === 'active' || u.monetization?.monetizationStatus === 'approved').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserMonetizeFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  userMonetizeFilter === 'all'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                All Users ({users.length})
+              </button>
+            </div>
+          )}
         </div>
 
         {(() => {
-          const displayedUsers = users.filter(u => {
-            if (userMonetizeFilter === 'all') return true;
-            const status = u.monetization?.monetizationStatus;
-            return Boolean(u.monetization?.isEnabled === true || status === 'active' || status === 'approved');
-          });
+          const displayedUsers = isAdmin
+            ? users.filter(u => {
+                if (userMonetizeFilter === 'all') return true;
+                const status = u.monetization?.monetizationStatus;
+                return Boolean(u.monetization?.isEnabled === true || status === 'active' || status === 'approved');
+              })
+            : users;
 
           if (displayedUsers.length === 0) {
             return (
@@ -1058,76 +1182,82 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isBusy || walletVal <= 0}
-                            onClick={() => handleQuickAdjustUserEarnings(u, -10)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700/50 text-rose-300 text-xs font-bold font-mono cursor-pointer disabled:opacity-40"
-                          >
-                            -₹10
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleQuickAdjustUserEarnings(u, 10)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/50 text-emerald-300 text-xs font-bold font-mono cursor-pointer disabled:opacity-40"
-                          >
-                            +₹10
-                          </button>
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy || walletVal <= 0}
+                                onClick={() => handleQuickAdjustUserEarnings(u, -10)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-700/50 text-rose-300 text-xs font-bold font-mono cursor-pointer disabled:opacity-40"
+                              >
+                                -₹10
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleQuickAdjustUserEarnings(u, 10)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/50 text-emerald-300 text-xs font-bold font-mono cursor-pointer disabled:opacity-40"
+                              >
+                                +₹10
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
 
-                      {/* Earning +/- & 10k Rate + ON/OFF */}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenAdjustOnModal(true);
-                            setSelectedMonetizeUser(u);
-                          }}
-                          className="flex-1 py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Sliders className="w-3.5 h-3.5" />
-                          <span>Earning +/- & 10k Rate</span>
-                        </button>
+                      {/* Earning +/- & 10k Rate + ON/OFF (Super Admin Controls) */}
+                      {isAdmin && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenAdjustOnModal(true);
+                              setSelectedMonetizeUser(u);
+                            }}
+                            className="flex-1 py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Sliders className="w-3.5 h-3.5" />
+                            <span>Earning +/- & 10k Rate</span>
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const nextVal = !isUserMonetized;
-                            try {
-                              const res = await api.updateMonetizationControl(u.id, {
-                                isEnabled: nextVal,
-                                monetizationStatus: nextVal ? 'active' : 'disabled'
-                              });
-                              if (res.success && res.data) {
-                                setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
-                                showToast('success', 'Monetization Updated', `${u.name} Monetization is now ${nextVal ? 'ON (Active)' : 'OFF (Disabled)'}`);
-                              } else {
-                                showToast('error', 'Failed', res.error || 'Could not update monetization');
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextVal = !isUserMonetized;
+                              try {
+                                const res = await api.updateMonetizationControl(u.id, {
+                                  isEnabled: nextVal,
+                                  monetizationStatus: nextVal ? 'active' : 'disabled'
+                                });
+                                if (res.success && res.data) {
+                                  setUsers(prev => prev.map(item => item.id === u.id ? { ...item, monetization: res.data } : item));
+                                  showToast('success', 'Monetization Updated', `${u.name} Monetization is now ${nextVal ? 'ON (Active)' : 'OFF (Disabled)'}`);
+                                } else {
+                                  showToast('error', 'Failed', res.error || 'Could not update monetization');
+                                }
+                              } catch (err: any) {
+                                showToast('error', 'Error', err.message);
                               }
-                            } catch (err: any) {
-                              showToast('error', 'Error', err.message);
-                            }
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer shrink-0 ${
-                            isUserMonetized
-                              ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50'
-                              : 'bg-slate-900 text-slate-400 border-slate-700'
-                          }`}
-                        >
-                          {isUserMonetized ? 'ON' : 'OFF'}
-                        </button>
+                            }}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer shrink-0 ${
+                              isUserMonetized
+                                ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50'
+                                : 'bg-slate-900 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            {isUserMonetized ? 'ON' : 'OFF'}
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setDeletingUser(u)}
-                          className="p-2 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-800/40 text-rose-300 cursor-pointer shrink-0"
-                          title="Delete User"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingUser(u)}
+                            className="p-2 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-800/40 text-rose-300 cursor-pointer shrink-0"
+                            title="Delete User"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1142,11 +1272,11 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                       <th className="p-3.5">Email</th>
                       <th className="p-3.5">Role</th>
                       <th className="p-3.5">Media Assets</th>
-                      <th className="p-3.5">Earnings / Quick +/-</th>
+                      <th className="p-3.5">Earnings</th>
                       <th className="p-3.5">Monetize Status</th>
                       <th className="p-3.5">Blue Tick</th>
                       <th className="p-3.5">Joined Date</th>
-                      <th className="p-3.5 text-right">Action</th>
+                      {isAdmin && <th className="p-3.5 text-right">Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
@@ -1209,30 +1339,34 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                               <TrendingUp className="w-3 h-3" />
                               Total: ₹{totalVal.toFixed(2)} • 10k: ₹{rate10k.toFixed(0)}
                             </span>
-                            <div className="flex items-center gap-1 pt-0.5">
-                              <button
-                                type="button"
-                                disabled={isBusy || walletVal <= 0}
-                                onClick={() => handleQuickAdjustUserEarnings(u, -10)}
-                                className="px-2 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-700/50 text-rose-300 text-[10px] font-bold cursor-pointer disabled:opacity-40"
-                              >
-                                -₹10
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleQuickAdjustUserEarnings(u, 10)}
-                                className="px-2 py-0.5 rounded bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/50 text-emerald-300 text-[10px] font-bold cursor-pointer disabled:opacity-40"
-                              >
-                                +₹10
-                              </button>
-                            </div>
+                            {isAdmin && (
+                              <div className="flex items-center gap-1 pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={isBusy || walletVal <= 0}
+                                  onClick={() => handleQuickAdjustUserEarnings(u, -10)}
+                                  className="px-2 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-700/50 text-rose-300 text-[10px] font-bold cursor-pointer disabled:opacity-40"
+                                >
+                                  -₹10
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleQuickAdjustUserEarnings(u, 10)}
+                                  className="px-2 py-0.5 rounded bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/50 text-emerald-300 text-[10px] font-bold cursor-pointer disabled:opacity-40"
+                                >
+                                  +₹10
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </td>
                         <td className="p-3.5">
                           <button
                             type="button"
+                            disabled={!isAdmin}
                             onClick={async () => {
+                              if (!isAdmin) return;
                               const nextVal = !isUserMonetized;
                               try {
                                 const res = await api.updateMonetizationControl(u.id, {
@@ -1249,12 +1383,12 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                                 showToast('error', 'Error', err.message);
                               }
                             }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border shrink-0 ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border shrink-0 disabled:cursor-default ${
                               isUserMonetized
                                 ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 hover:bg-emerald-600/30'
                                 : 'bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
                             }`}
-                            title="Click to toggle Monetization on/off"
+                            title={isAdmin ? 'Click to toggle Monetization on/off' : 'Managed by Super Admin'}
                           >
                             <span className={`w-2 h-2 rounded-full ${isUserMonetized ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>
                             <span>{isUserMonetized ? 'ACTIVE (ON)' : 'DISABLED (OFF)'}</span>
@@ -1263,7 +1397,9 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                         <td className="p-3.5">
                           <button
                             type="button"
+                            disabled={!isAdmin}
                             onClick={async () => {
+                              if (!isAdmin) return;
                               const nextVal = !u.isVerified;
                               try {
                                 const res = await api.updateUserVerification(u.id, nextVal);
@@ -1277,44 +1413,46 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
                                 showToast('error', 'Error', err.message);
                               }
                             }}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all border disabled:cursor-default ${
                               u.isVerified
                                 ? 'bg-blue-600/20 text-blue-300 border-blue-500/50 hover:bg-blue-600/30'
                                 : 'bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
                             }`}
-                            title="Click to toggle Blue Tick badge on/off"
+                            title={isAdmin ? 'Click to toggle Blue Tick badge on/off' : 'Managed by Super Admin'}
                           >
                             <span className={`w-2 h-2 rounded-full ${u.isVerified ? 'bg-blue-400 animate-pulse' : 'bg-slate-600'}`}></span>
                             <span>{u.isVerified ? 'VERIFIED (ON)' : 'UNVERIFIED (OFF)'}</span>
                           </button>
                         </td>
                         <td className="p-3.5 text-slate-400">{formatDate(u.createdAt)}</td>
-                        <td className="p-3.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenAdjustOnModal(true);
-                                setSelectedMonetizeUser(u);
-                              }}
-                              className="p-1.5 px-2.5 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-                              title="Open earning +/- & 10k views rate controls"
-                            >
-                              <Sliders className="w-3 h-3" />
-                              <span>Earning +/-</span>
-                            </button>
+                        {isAdmin && (
+                          <td className="p-3.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenAdjustOnModal(true);
+                                  setSelectedMonetizeUser(u);
+                                }}
+                                className="p-1.5 px-2.5 rounded-lg bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-800/40 text-emerald-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                                title="Open earning +/- & 10k views rate controls"
+                              >
+                                <Sliders className="w-3 h-3" />
+                                <span>Earning +/-</span>
+                              </button>
 
-                            <button
-                              type="button"
-                              onClick={() => setDeletingUser(u)}
-                              className="p-1.5 px-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-800/40 text-rose-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] cursor-pointer"
-                              title="Delete User"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Remove</span>
-                            </button>
-                          </div>
-                        </td>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingUser(u)}
+                                className="p-1.5 px-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-800/40 text-rose-300 hover:text-white transition-all inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                                title="Delete User"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                     })}
@@ -1326,7 +1464,8 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
         })()}
       </div>
 
-      {/* Promotion Requests Section */}
+      {/* Promotion Requests Section (Super Admin Only) */}
+      {isAdmin && (
       <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
         <h3 className="text-base font-bold text-white flex items-center gap-2">
           <Sparkles className="w-5 h-5 text-purple-400" />
@@ -1394,6 +1533,7 @@ export const AdminConsole: React.FC<{ onNavigateToPayouts?: () => void }> = ({ o
           </div>
         )}
       </div>
+      )}
 
       {/* User Monetization Control Modal */}
       {selectedMonetizeUser && typeof document !== 'undefined' && createPortal(

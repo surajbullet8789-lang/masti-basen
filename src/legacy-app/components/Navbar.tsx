@@ -43,7 +43,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   isRefreshing = false,
   onOpenServerConfig
 }) => {
-  const { user, isAuthenticated, logout, isAdmin, loginWithGoogle } = useAuth();
+  const { user, isAuthenticated, logout } = useAuth();
   const { showToast } = useToast();
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -169,24 +169,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           <UploadCloud className="w-4 h-4" />
           <span className="hidden sm:inline">Upload</span>
         </button>
-
-        {/* Admin Quick Login Button if not logged in as Admin */}
-        {!isAdmin && (
-          <button
-            onClick={async () => {
-              const res = await loginWithGoogle('rajkalikumar8789@gmail.com', 'Raj Kali Kumar');
-              if (res.success) {
-                showToast('success', 'Admin Logged In', 'Signed in as Raj Kali Kumar (Super Admin)');
-              }
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-slate-950 text-xs font-black rounded-xl shadow-md shadow-amber-500/20 transition-all cursor-pointer shrink-0"
-            title="1-Click Super Admin Login as Raj Kali Kumar"
-          >
-            <Shield className="w-3.5 h-3.5 text-slate-950" />
-            <span className="hidden sm:inline">👑 Admin Login</span>
-            <span className="sm:hidden">Admin</span>
-          </button>
-        )}
 
         {/* User Account / Auth Buttons */}
         {isAuthenticated && user ? (

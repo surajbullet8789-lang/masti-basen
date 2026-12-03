@@ -64,6 +64,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   const [withdrawAccountNumber, setWithdrawAccountNumber] = useState<string>('');
   const [withdrawIfsc, setWithdrawIfsc] = useState<string>('');
   const [withdrawUpiId, setWithdrawUpiId] = useState<string>('');
+  const [withdrawPanNumber, setWithdrawPanNumber] = useState<string>('');
+  const [withdrawPanHolderName, setWithdrawPanHolderName] = useState<string>('');
   const [withdrawSuccessInfo, setWithdrawSuccessInfo] = useState<PayoutTransaction | null>(null);
 
   // Simple unified controls state
@@ -98,6 +100,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
     if (!withdrawBankName) setWithdrawBankName(item.bankDetails?.bankName || 'State Bank of India (SBI)');
     if (!withdrawAccountNumber) setWithdrawAccountNumber(item.bankDetails?.accountNumber || '');
     if (!withdrawIfsc) setWithdrawIfsc(item.bankDetails?.ifsc || '');
+    if (!withdrawPanNumber && item.bankDetails?.panNumber) setWithdrawPanNumber(item.bankDetails.panNumber);
+    if (!withdrawPanHolderName) setWithdrawPanHolderName(item.bankDetails?.panHolderName || item.bankDetails?.accountHolderName || userName || '');
     if (!withdrawAccountInfo && fallbackUpi) setWithdrawAccountInfo(fallbackUpi);
   };
 
@@ -286,10 +290,18 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
       const cleanAcNum = withdrawAccountNumber.trim();
       const cleanIfsc = withdrawIfsc.trim().toUpperCase();
       const cleanUpi = withdrawUpiId.trim();
+      const cleanPan = withdrawPanNumber.trim().toUpperCase().replace(/\s+/g, '');
+      const cleanPanName = withdrawPanHolderName.trim() || holderName;
+
+      if (!cleanPan || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+        setWithdrawing(false);
+        showToast('error', 'Valid PAN Card Required', 'Kripya sahi 10-digit PAN Card Number dalein (e.g. ABCDE1234F).');
+        return;
+      }
 
       const summaryAccountInfo = withdrawMethod === 'upi'
-        ? `UPI: ${cleanUpi} (${holderName})`
-        : `Bank: ${cleanBankName}, A/C: ${cleanAcNum}, IFSC: ${cleanIfsc}, Holder: ${holderName}`;
+        ? `UPI: ${cleanUpi} (${holderName}) | PAN: ${cleanPan}`
+        : `Bank: ${cleanBankName}, A/C: ${cleanAcNum}, IFSC: ${cleanIfsc}, Holder: ${holderName} | PAN: ${cleanPan}`;
 
       const res = await api.requestPayout({
         userId,
@@ -301,6 +313,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
         accountNumber: withdrawMethod === 'bank_transfer' ? cleanAcNum : undefined,
         ifsc: withdrawMethod === 'bank_transfer' ? cleanIfsc : undefined,
         upiId: withdrawMethod === 'upi' ? cleanUpi : undefined,
+        panNumber: cleanPan,
+        panHolderName: cleanPanName,
       });
 
       if (res.success && res.data) {
@@ -958,6 +972,38 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 </div>
               )}
 
+              {/* PAN Card KYC Details */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-800/60">
+                <div>
+                  <label className="text-[11px] font-bold text-amber-300 uppercase block mb-1">
+                    PAN Card Number (Avashyak)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!isMonetizationActive || withdrawing}
+                    value={withdrawPanNumber}
+                    onChange={(e) => setWithdrawPanNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
+                    placeholder="e.g. ABCDE1234F"
+                    maxLength={10}
+                    className="w-full px-3 py-2 bg-slate-900 border border-amber-500/40 rounded-xl text-amber-200 font-mono text-xs uppercase focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                    PAN Card Holder Name
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!isMonetizationActive || withdrawing}
+                    value={withdrawPanHolderName}
+                    onChange={(e) => setWithdrawPanHolderName(e.target.value)}
+                    placeholder="Name as on PAN Card"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
               {/* Review Summary Box */}
               <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1">
                 <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
@@ -973,6 +1019,13 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                   <span>Beneficiary Name:</span>
                   <span className="font-bold text-white">
                     {withdrawAccountHolderName.trim() || userName || 'Masti Creator'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>PAN Card:</span>
+                  <span className="font-mono font-bold text-amber-300">
+                    {withdrawPanNumber.trim().toUpperCase() || 'Required'}
+                    {withdrawPanHolderName.trim() ? ` (${withdrawPanHolderName.trim()})` : ''}
                   </span>
                 </div>
                 {withdrawMethod === 'upi' ? (
@@ -1066,7 +1119,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                    To: {p.accountInfo} • {formatDate(p.createdAt)}
+                    To: {p.accountInfo} {p.panNumber ? `• PAN: ${p.panNumber}` : ''} • {formatDate(p.createdAt)}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">

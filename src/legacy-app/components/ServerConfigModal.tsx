@@ -297,7 +297,7 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
             <button
               type="button"
               onClick={() => copyText(
-                `Build a complete Masti Video streaming and community frontend that connects to our live MastiBase backend API:\n\nBackend API Base URL: ${effectiveUrl}\nKey Endpoints:\n- Video Feeds: GET ${effectiveUrl}/api/videos/feed\n- Video Upload: POST ${effectiveUrl}/api/v1/media/upload\n- Stream Video: GET ${effectiveUrl}/api/v1/media/stream/:id\n- Likes: POST ${effectiveUrl}/api/v1/social/like\n- Comments: POST ${effectiveUrl}/api/v1/social/comment\n- Chat: GET/POST ${effectiveUrl}/api/v1/social/chat\n- Health: GET ${effectiveUrl}/api/v1/health\n\nAdmin Email: rajkalikumar8789@gmail.com\nPlease create Reels player, Direct Chat with user DP, and dark theme UI.`,
+                `Build a complete Masti Video streaming and community frontend that connects to our live MastiBase backend API:\n\nBackend API Base URL: ${effectiveUrl}\nKey Endpoints:\n- Video Feeds: GET ${effectiveUrl}/api/videos/feed\n- Video Upload: POST ${effectiveUrl}/api/v1/media/upload\n- Stream Video: GET ${effectiveUrl}/api/v1/media/stream/:id\n- Likes: POST ${effectiveUrl}/api/v1/social/like\n- Comments: POST ${effectiveUrl}/api/v1/social/comment\n- Chat: GET/POST ${effectiveUrl}/api/v1/social/chat\n- Health: GET ${effectiveUrl}/api/v1/health\n\nPlease create Reels player, Direct Chat with user DP, and dark theme UI.`,
                 'Lovable Prompt'
               )}
               className="w-full py-2 px-3 rounded-xl bg-pink-600/20 hover:bg-pink-600 text-pink-300 hover:text-white border border-pink-500/30 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"

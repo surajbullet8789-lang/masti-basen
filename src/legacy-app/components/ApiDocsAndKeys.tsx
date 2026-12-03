@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 
 export const ApiDocsAndKeys: React.FC = () => {
-  const { user } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const { showToast } = useToast();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -22,19 +22,32 @@ export const ApiDocsAndKeys: React.FC = () => {
   const [selectedEndpoint, setSelectedEndpoint] = useState<string>('GET /api/v1/social/synced-profile');
   const [testSearchQuery, setTestSearchQuery] = useState('');
   const [testMediaId, setTestMediaId] = useState('');
-  const [testUserId, setTestUserId] = useState('rajkalikumar8789@gmail.com');
+  const [testUserId, setTestUserId] = useState(user?.email || '');
   const [playgroundResponse, setPlaygroundResponse] = useState<string | null>(null);
   const [isRunningPlayground, setIsRunningPlayground] = useState(false);
 
   useEffect(() => {
-    loadKeys();
-  }, []);
+    setTestUserId(user?.email || '');
+    setTestEmail(user?.email || '');
+    setTestName(user?.name || '');
+    if (isAuthenticated && user) {
+      loadKeys();
+    } else {
+      setKeys([]);
+    }
+  }, [isAuthenticated, user?.id, user?.email, user?.name]);
 
   const loadKeys = async () => {
+    if (!isAuthenticated) {
+      setKeys([]);
+      return;
+    }
     try {
       const res = await api.getApiKeys();
       if (res.success && Array.isArray(res.data)) {
         setKeys(res.data);
+      } else {
+        setKeys([]);
       }
     } catch (err: any) {
       console.error(err);
@@ -83,26 +96,31 @@ export const ApiDocsAndKeys: React.FC = () => {
     setTimeout(() => setCopiedKeyId(null), 2000);
   };
 
-  const activeApiKey = keys[0]?.key || user?.apiKey || 'mb_live_sec_prod_99f8d1c2e4';
+  const activeApiKey = isAuthenticated ? (keys[0]?.key || user?.apiKey || 'GENERATE_OR_COPY_YOUR_KEY') : 'SIGN_IN_TO_VIEW_YOUR_API_KEY';
 
   const runPlaygroundTest = async () => {
     setIsRunningPlayground(true);
     setPlaygroundResponse('Sending request to Masti Bash REST API...');
 
     try {
+      const savedToken = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
+      const headers: Record<string, string> = {};
+      if (isAuthenticated && activeApiKey && !activeApiKey.includes('SIGN_IN') && !activeApiKey.includes('GENERATE')) {
+        headers['x-api-key'] = activeApiKey;
+      }
+      if (savedToken) {
+        headers['Authorization'] = `Bearer ${savedToken}`;
+      }
+      const targetUser = testUserId || user?.email || user?.id || '';
       let url = '/api/v1/media';
-      let options: RequestInit = {
-        headers: {
-          'x-api-key': activeApiKey
-        }
-      };
+      let options: RequestInit = { headers };
 
       if (selectedEndpoint === 'GET /api/v1/social/synced-profile') {
-        url = `/api/v1/social/user/${encodeURIComponent(testUserId || 'rajkalikumar8789@gmail.com')}/synced-profile`;
+        url = `/api/v1/social/user/${encodeURIComponent(targetUser)}/synced-profile`;
       } else if (selectedEndpoint === 'GET /api/v1/social/notifications') {
-        url = `/api/v1/social/notifications/${encodeURIComponent(testUserId || 'usr_rajkali')}`;
+        url = `/api/v1/social/notifications/${encodeURIComponent(targetUser)}`;
       } else if (selectedEndpoint === 'GET /api/v1/social/monetization') {
-        url = `/api/v1/social/monetization/${encodeURIComponent(testUserId || 'rajkalikumar8789@gmail.com')}`;
+        url = `/api/v1/social/monetization/${encodeURIComponent(targetUser)}`;
       } else if (selectedEndpoint === 'GET /api/v1/social/stats') {
         url = '/api/v1/social/stats';
       } else if (selectedEndpoint === 'GET /api/v1/media') {
@@ -143,12 +161,16 @@ export const ApiDocsAndKeys: React.FC = () => {
   const currentHost = (customServerUrl.includes('replit.app') || customServerUrl.includes('rajkalifacts') ? defaultLocalHost : customServerUrl.trim()) || defaultLocalHost;
 
   // Email Auth & Sync Tester state
-  const [testEmail, setTestEmail] = useState('rajkalikumar8789@gmail.com');
-  const [testName, setTestName] = useState('Rajkali Kumar');
+  const [testEmail, setTestEmail] = useState(user?.email || '');
+  const [testName, setTestName] = useState(user?.name || '');
   const [isSyncingEmail, setIsSyncingEmail] = useState(false);
   const [emailSyncResult, setEmailSyncResult] = useState<any>(null);
 
   const handleTestEmailSync = async () => {
+    if (!isAuthenticated) {
+      showToast('error', 'Sign In Required', 'Please sign in first to sync your account.');
+      return;
+    }
     if (!testEmail || !testEmail.includes('@')) {
       showToast('error', 'Invalid Email', 'Please enter a valid email address.');
       return;
@@ -337,12 +359,14 @@ export const getMonetizationData = async (userEmailOrId) => {
   return res.data.data; // { walletBalance, totalEarnings, rpm: 28.50, totalViews, payouts }
 };
 
-export const requestUpiPayout = async (userId, amount, upiId) => {
+export const requestUpiPayout = async (userId, amount, upiId, panNumber, panHolderName) => {
   const res = await axios.post(\`\${MASTI_BASH_API_URL}/api/v1/social/monetization/payout\`, {
     userId,
     amount,
     method: 'upi',
-    accountInfo: upiId
+    accountInfo: upiId,
+    panNumber,
+    panHolderName
   });
   return res.data;
 };`,
@@ -417,33 +441,37 @@ object MastiVideo360 {
     }
 }`,
 
-    curl: `# 1. User Email Login / Sync
+    curl: `# 1. User Email Login / Sync (with verified token or API key)
 curl -X POST "${currentHost}/api/auth/email-sync" \\
   -H "Content-Type: application/json" \\
-  -d '{"email":"rajkalikumar8789@gmail.com","name":"Rajkali Kumar"}'
+  -H "Authorization: Bearer YOUR_FIREBASE_OR_SESSION_TOKEN" \\
+  -d '{"email":"${user?.email || 'creator@gmail.com'}","name":"${user?.name || 'Creator Name'}"}'
 
 # 2. Get 360° Synced User Profile (ID, DP, Notifs, Likes, Followers, Wallet)
-curl -X GET "${currentHost}/api/v1/social/user/rajkalikumar8789@gmail.com/synced-profile" \\
+curl -X GET "${currentHost}/api/v1/social/user/${user?.email || 'creator@gmail.com'}/synced-profile" \\
   -H "x-api-key: ${activeApiKey}"
 
 # 3. Upload Video Linked with User Email
 curl -X POST "${currentHost}/api/v1/media/upload" \\
   -H "x-api-key: ${activeApiKey}" \\
   -F "files=@/path/to/video.mp4" \\
-  -F "userEmail=rajkalikumar8789@gmail.com" \\
-  -F "userName=Rajkali Kumar" \\
+  -F "userEmail=${user?.email || 'creator@gmail.com'}" \\
+  -F "userName=${user?.name || 'Creator Name'}" \\
   -F "folder=mastivideo_feed"
 
 # 4. Get User Notifications
-curl -X GET "${currentHost}/api/v1/social/notifications/usr_rajkali"
+curl -X GET "${currentHost}/api/v1/social/notifications/${user?.id || 'usr_your_id'}" \\
+  -H "x-api-key: ${activeApiKey}"
 
 # 5. Get Monetization Wallet Balance (₹)
-curl -X GET "${currentHost}/api/v1/social/monetization/rajkalikumar8789@gmail.com"
+curl -X GET "${currentHost}/api/v1/social/monetization/${user?.email || 'creator@gmail.com'}" \\
+  -H "x-api-key: ${activeApiKey}"
 
 # 6. Request Instant UPI Payout
 curl -X POST "${currentHost}/api/v1/social/monetization/payout" \\
   -H "Content-Type: application/json" \\
-  -d '{"userId":"usr_rajkali","amount":500,"method":"upi","accountInfo":"rajkali@oksbi"}'`,
+  -H "x-api-key: ${activeApiKey}" \\
+  -d '{"userId":"${user?.id || 'usr_your_id'}","amount":500,"method":"upi","accountInfo":"creator@upi"}'`,
 
     js: `// JavaScript / TypeScript SDK for Masti Video & Masti Base
 const API_URL = '${currentHost}';
@@ -590,7 +618,7 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
             </div>
             <button
               type="button"
-              onClick={() => handleCopy(`${currentHost}/api/v1/social/user/rajkalikumar8789@gmail.com/synced-profile`, 'synced_profile_url')}
+              onClick={() => handleCopy(`${currentHost}/api/v1/social/user/${user?.email || 'creator@gmail.com'}/synced-profile`, 'synced_profile_url')}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold shrink-0 flex items-center gap-1.5 border border-slate-700"
             >
               {copiedKeyId === 'synced_profile_url' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
@@ -609,7 +637,7 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
               Masti Video Email Authentication & 360° Live Sync Tester
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Enter the email of a Masti Video user to authenticate and instantly retrieve their synced profile, notifications, chats, and monetization balance.
+              Enter the email of your signed-in Masti Video user to sync and retrieve your profile, notifications, chats, and monetization balance.
             </p>
           </div>
         </div>
@@ -620,7 +648,7 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
               <label className="text-[11px] font-semibold text-slate-400 block mb-1">User Email Address</label>
               <input
                 type="email"
-                placeholder="rajkalikumar8789@gmail.com"
+                placeholder="your-email@gmail.com"
                 value={testEmail}
                 onChange={(e) => setTestEmail(e.target.value)}
                 className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-100 placeholder:text-slate-500 font-mono focus:outline-none focus:border-indigo-500"
@@ -630,7 +658,7 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
               <label className="text-[11px] font-semibold text-slate-400 block mb-1">Creator / User Name</label>
               <input
                 type="text"
-                placeholder="Rajkali Kumar"
+                placeholder="Creator Name"
                 value={testName}
                 onChange={(e) => setTestName(e.target.value)}
                 className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
@@ -820,7 +848,7 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
           {(selectedEndpoint.includes('synced-profile') || selectedEndpoint.includes('notifications') || selectedEndpoint.includes('monetization')) && (
             <input
               type="text"
-              placeholder="User Email or ID (e.g. rajkalikumar8789@gmail.com)"
+              placeholder="User Email or ID (e.g. your-email@gmail.com)"
               value={testUserId}
               onChange={(e) => setTestUserId(e.target.value)}
               className="px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-slate-200 focus:outline-none"

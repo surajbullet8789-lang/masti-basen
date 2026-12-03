@@ -2,7 +2,8 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { api, formatDate } from '../services/api.js';
-import { PayoutTransaction } from '../types.js';
+import { useAuth } from '../context/AuthContext.js';
+import { PayoutTransaction, TransactionHistoryEntry } from '../types.js';
 import {
   IndianRupee,
   CheckCircle2,
@@ -22,11 +23,19 @@ import {
   ShieldCheck,
   QrCode,
   FileText,
-  Trash2
+  Trash2,
+  Calendar,
+  Lock,
+  Users,
+  History
 } from 'lucide-react';
 
 export const WithdrawalRequests: React.FC = () => {
+  const { isAdmin, isAuthenticated, user } = useAuth();
   const [requests, setRequests] = useState<(PayoutTransaction & { userName?: string; userEmail?: string; avatarUrl?: string })[]>([]);
+  const [transactionHistory, setTransactionHistory] = useState<TransactionHistoryEntry[]>([]);
+  const [viewMode, setViewMode] = useState<'requests' | 'history'>('requests');
+  const [selectedHistoryGroupKey, setSelectedHistoryGroupKey] = useState<string>('ALL');
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'completed' | 'rejected' | 'bank' | 'upi'>('all');
@@ -61,22 +70,39 @@ export const WithdrawalRequests: React.FC = () => {
 
   const copyAllDetails = (r: PayoutTransaction) => {
     const isBank = r.method === 'bank_transfer' || r.method === 'bank';
+    const panLine = r.panNumber
+      ? `\nPAN Card: ${r.panNumber}${r.panHolderName ? ` (${r.panHolderName})` : ''}`
+      : '';
     const text = isBank
-      ? `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nBank Name: ${r.bankName || 'Bank'}\nAccount Number: ${r.accountNumber || 'N/A'}\nIFSC Code: ${r.ifsc || 'N/A'}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`
-      : `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nUPI ID: ${r.upiId || r.accountInfo}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`;
+      ? `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nBank Name: ${r.bankName || 'Bank'}\nAccount Number: ${r.accountNumber || 'N/A'}\nIFSC Code: ${r.ifsc || 'N/A'}${panLine}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`
+      : `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nUPI ID: ${r.upiId || r.accountInfo}${panLine}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`;
     
     navigator.clipboard.writeText(text);
-    showToast('success', 'All Details Copied', 'Saara payment details copy ho gaya hai, direct banking / UPI app me paste karein.');
+    showToast('success', 'All Details Copied', 'Saara payment aur PAN card details copy ho gaya hai.');
   };
 
   const loadRequests = async () => {
+    if (!isAuthenticated || !user) {
+      setRequests([]);
+      setTransactionHistory([]);
+      setSelectedIds([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const res = await api.getPayoutRequests();
+      const [res, histRes] = await Promise.all([
+        api.getPayoutRequests(),
+        api.getTransactionHistory().catch(() => ({ success: false, data: [] }))
+      ]);
       if (res.success && res.data) {
         setRequests(res.data);
       } else {
+        setRequests([]);
         showToast('error', 'Failed to fetch', res.error || 'Unable to load withdrawal requests.');
+      }
+      if (histRes && histRes.success && Array.isArray(histRes.data)) {
+        setTransactionHistory(histRes.data);
       }
     } catch (err: any) {
       showToast('error', 'Error', err.message || 'Something went wrong.');
@@ -87,7 +113,7 @@ export const WithdrawalRequests: React.FC = () => {
 
   useEffect(() => {
     loadRequests();
-  }, []);
+  }, [isAuthenticated, user?.id]);
 
   const handleApprove = async () => {
     if (!approvingItem) return;
@@ -97,7 +123,13 @@ export const WithdrawalRequests: React.FC = () => {
       const res = await api.updatePayoutStatus(approvingItem.id, 'completed', ref);
       if (res.success && res.data) {
         setRequests(prev => prev.map(r => r.id === approvingItem.id ? { ...r, ...res.data } : r));
-        showToast('success', 'Request Approved', `Payout request for ₹${approvingItem.amount.toFixed(2)} approved successfully!`);
+        // Refresh permanent transaction history immediately so user's named ledger updates
+        api.getTransactionHistory().then(h => {
+          if (h?.success && Array.isArray(h.data)) {
+            setTransactionHistory(h.data);
+          }
+        }).catch(() => {});
+        showToast('success', 'Request Approved', `Payout request for ₹${approvingItem.amount.toFixed(2)} approved aur permanent Transaction History me save ho gaya!`);
         setApprovingItem(null);
         setTxnRef('');
       } else {
@@ -164,6 +196,8 @@ export const WithdrawalRequests: React.FC = () => {
       (r.accountNumber || '').toLowerCase().includes(searchLower) ||
       (r.ifsc || '').toLowerCase().includes(searchLower) ||
       (r.upiId || '').toLowerCase().includes(searchLower) ||
+      (r.panNumber || '').toLowerCase().includes(searchLower) ||
+      (r.panHolderName || '').toLowerCase().includes(searchLower) ||
       (r.userEmail || '').toLowerCase().includes(searchLower) ||
       (r.accountInfo || '').toLowerCase().includes(searchLower) ||
       r.id.toLowerCase().includes(searchLower) ||
@@ -177,9 +211,66 @@ export const WithdrawalRequests: React.FC = () => {
     .filter(r => r.status === 'pending')
     .reduce((sum, r) => sum + r.amount, 0);
 
-  const totalApprovedAmount = requests
-    .filter(r => r.status === 'completed')
-    .reduce((sum, r) => sum + r.amount, 0);
+  const totalApprovedAmount = transactionHistory.length > 0
+    ? transactionHistory.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0)
+    : requests.filter(r => r.status === 'completed').reduce((sum, r) => sum + r.amount, 0);
+
+  // Build separate Name-wise Transaction History Lists ("har user ke naam se alag-alag list")
+  const filteredHistory = transactionHistory.filter(tx => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return true;
+    return (
+      (tx.userName || '').toLowerCase().includes(q) ||
+      (tx.accountHolderName || '').toLowerCase().includes(q) ||
+      (tx.userEmail || '').toLowerCase().includes(q) ||
+      (tx.panNumber || '').toLowerCase().includes(q) ||
+      (tx.transactionRef || '').toLowerCase().includes(q) ||
+      (tx.fullDateLabel || '').toLowerCase().includes(q) ||
+      (tx.month || '').toLowerCase().includes(q) ||
+      (tx.year || '').toLowerCase().includes(q)
+    );
+  });
+
+  const historyGroupsMap = new Map<string, {
+    key: string;
+    userId: string;
+    displayName: string;
+    userEmail: string;
+    avatarUrl: string;
+    totalPaid: number;
+    items: TransactionHistoryEntry[];
+  }>();
+
+  for (const tx of filteredHistory) {
+    const mastiAppName = (tx.userName && tx.userName.trim()) || tx.accountHolderName || 'Masti Creator';
+    const key =
+      tx.accountKey ||
+      ((tx.userId && tx.userId !== 'usr_anonymous')
+        ? tx.userId.toLowerCase()
+        : (tx.userEmail ? `email:${tx.userEmail.toLowerCase()}` : `name:${mastiAppName.toLowerCase()}`));
+
+    const existing = historyGroupsMap.get(key);
+    if (existing) {
+      existing.items.push(tx);
+      existing.totalPaid += Number(tx.amount) || 0;
+      if (!existing.avatarUrl && tx.avatarUrl) existing.avatarUrl = tx.avatarUrl;
+      if (!existing.userEmail && tx.userEmail) existing.userEmail = tx.userEmail;
+    } else {
+      historyGroupsMap.set(key, {
+        key,
+        userId: tx.userId,
+        displayName: mastiAppName,
+        userEmail: tx.userEmail || '',
+        avatarUrl: tx.avatarUrl || '',
+        totalPaid: Number(tx.amount) || 0,
+        items: [tx]
+      });
+    }
+  }
+  const historyGroups = Array.from(historyGroupsMap.values());
+  const visibleHistoryGroups = selectedHistoryGroupKey === 'ALL'
+    ? historyGroups
+    : historyGroups.filter(g => g.key === selectedHistoryGroupKey);
 
   return (
     <div className="w-full max-w-full min-w-0 space-y-4 sm:space-y-6">
@@ -208,14 +299,16 @@ export const WithdrawalRequests: React.FC = () => {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight">
-                  Creator Withdrawal Requests
+                  {isAdmin ? 'Creator Withdrawal Requests' : 'My Withdrawal Requests'}
                 </h1>
                 <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-violet-500/20 text-violet-300 border border-violet-500/30">
-                  Bank & UPI Live
+                  {isAdmin ? 'Bank & UPI Live' : 'Personal Payout History'}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5">
-                Masti Video App ke users ke paise nikaalne ke sabhi requests: <strong>Amount, Naam, Bank Name, Account Number, IFSC (FCI) aur UPI ID</strong> yahan real-time dikhte hain.
+                {isAdmin
+                  ? <>Masti Video App ke users ke paise nikaalne ke sabhi requests: <strong>Amount, Naam, Bank Name, Account Number, IFSC (FCI) aur UPI ID</strong> yahan real-time dikhte hain.</>
+                  : 'Yahan sirf aapke apne account ke withdrawal requests aur unka status dikhta hai. Approve/Delete sirf Admin kar sakta hai.'}
               </p>
             </div>
           </div>
@@ -270,49 +363,85 @@ export const WithdrawalRequests: React.FC = () => {
             </div>
           </div>
         </div>
+        {/* Mode Switcher: Withdrawal Requests vs Permanent Named Transaction History */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-violet-500/20">
+          <button
+            type="button"
+            onClick={() => setViewMode('requests')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+              viewMode === 'requests'
+                ? 'bg-violet-600 text-white border-violet-400 shadow-lg shadow-violet-600/25'
+                : 'bg-slate-950/70 text-slate-300 border-slate-800 hover:bg-slate-900'
+            }`}
+          >
+            <IndianRupee className="w-3.5 h-3.5" />
+            <span>Withdrawal Requests</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/30 text-[10px] font-mono">{requests.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewMode('history')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+              viewMode === 'history'
+                ? 'bg-emerald-600 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-600/25'
+                : 'bg-slate-950/70 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950/40'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Transaction History (By Name • Permanent)</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono">{transactionHistory.length}</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-slate-900 border border-slate-800">
-        {/* Filter buttons */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'all', label: 'All Requests' },
-            { id: 'pending', label: 'Pending' },
-            { id: 'completed', label: 'Approved (Paid)' },
-            { id: 'rejected', label: 'Rejected' },
-            { id: 'bank', label: '🏦 Bank' },
-            { id: 'upi', label: '⚡ UPI' },
-          ].map(tab => {
-            const isActive = activeFilter === tab.id;
-            const count = requests.filter(r => {
-              if (tab.id === 'all') return true;
-              if (tab.id === 'bank') return r.method === 'bank_transfer' || r.method === 'bank';
-              if (tab.id === 'upi') return r.method === 'upi' || r.method === 'paytm';
-              return r.status === tab.id;
-            }).length;
-            
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveFilter(tab.id as any)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                  isActive
-                    ? 'bg-violet-600 text-white border-violet-500 shadow-md shadow-violet-600/20'
-                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className={`ml-1.5 px-1.5 py-0.2 rounded-md text-[9px] font-mono font-black ${
-                  isActive ? 'bg-violet-800 text-violet-100' : 'bg-slate-900 text-slate-500'
-                }`}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {viewMode === 'requests' ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'all', label: 'All Requests' },
+              { id: 'pending', label: 'Pending' },
+              { id: 'completed', label: 'Approved (Paid)' },
+              { id: 'rejected', label: 'Rejected' },
+              { id: 'bank', label: '🏦 Bank' },
+              { id: 'upi', label: '⚡ UPI' },
+            ].map(tab => {
+              const isActive = activeFilter === tab.id;
+              const count = requests.filter(r => {
+                if (tab.id === 'all') return true;
+                if (tab.id === 'bank') return r.method === 'bank_transfer' || r.method === 'bank';
+                if (tab.id === 'upi') return r.method === 'upi' || r.method === 'paytm';
+                return r.status === tab.id;
+              }).length;
+              
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveFilter(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+                    isActive
+                      ? 'bg-violet-600 text-white border-violet-500 shadow-md shadow-violet-600/20'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className={`ml-1.5 px-1.5 py-0.2 rounded-md text-[9px] font-mono font-black ${
+                    isActive ? 'bg-violet-800 text-violet-100' : 'bg-slate-900 text-slate-500'
+                  }`}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Permanent Ledger — Approved transactions kabhi delete nahi ho sakte ({historyGroups.length} User Lists)</span>
+          </div>
+        )}
 
         {/* Search */}
         <div className="relative md:max-w-sm w-full">
@@ -321,13 +450,196 @@ export const WithdrawalRequests: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Name, A/C No, IFSC, UPI ID, Bank..."
+            placeholder="Search Name, PAN Card, A/C No, IFSC, UPI, Month..."
             className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500 transition-all font-mono"
           />
         </div>
       </div>
 
       {/* Main Table / Mobile Responsive List */}
+      {!isAuthenticated ? (
+        <div className="p-8 sm:p-12 text-center rounded-2xl border border-slate-800 bg-slate-950 text-slate-400">
+          <div className="flex flex-col items-center justify-center gap-2 max-w-sm mx-auto">
+            <ShieldCheck className="w-9 h-9 text-violet-400" />
+            <p className="font-bold text-white text-sm">Sign In Required</p>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Apne withdrawal requests aur payout status dekhne ke liye pehle login karein.
+            </p>
+          </div>
+        </div>
+      ) : viewMode === 'history' ? (
+        <div className="space-y-4">
+          {/* Name-Wise Grouped Folders / Lists Selector */}
+          <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/25 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-emerald-400" />
+                <span>Approved User Transaction Lists (Masti App ID Naam + DP)</span>
+              </h3>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 self-start sm:self-auto">
+                <Lock className="w-3 h-3" />
+                <span>Permanent • Delete Blocked</span>
+              </span>
+            </div>
+
+            {historyGroups.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedHistoryGroupKey('ALL')}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                    selectedHistoryGroupKey === 'ALL'
+                      ? 'bg-emerald-600 text-slate-950 border-emerald-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  All Accounts ({historyGroups.length})
+                </button>
+                {historyGroups.map(group => (
+                  <button
+                    key={group.key}
+                    type="button"
+                    onClick={() => setSelectedHistoryGroupKey(group.key)}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+                      selectedHistoryGroupKey === group.key
+                        ? 'bg-emerald-600 text-slate-950 border-emerald-400'
+                        : 'bg-slate-950 text-slate-200 border-slate-800 hover:border-emerald-500/40'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-lg overflow-hidden bg-slate-800 border border-white/15 flex items-center justify-center text-[10px] font-black shrink-0">
+                      {group.avatarUrl ? (
+                        <img
+                          src={group.avatarUrl}
+                          alt={group.displayName}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(group.displayName)}`;
+                          }}
+                        />
+                      ) : (
+                        group.displayName.charAt(0).toUpperCase()
+                      )}
+                    </span>
+                    <span>{group.displayName}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono">
+                      {group.items.length} • ₹{group.totalPaid.toFixed(0)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {visibleHistoryGroups.length === 0 ? (
+            <div className="p-10 text-center rounded-2xl border border-slate-800 bg-slate-950 text-slate-400 space-y-2">
+              <History className="w-9 h-9 text-slate-600 mx-auto" />
+              <p className="font-bold text-slate-200 text-sm">Abhi Koi Approved Transaction History Nahi Hai</p>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                Jab koi Masti Video withdrawal request Approve hogi, us user ke Masti Video App ID ke Naam aur DP ke sath Date, Month, Year aur PAN Card wali permanent history list yahan automatically ban jayegi.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {visibleHistoryGroups.map(group => (
+                <div key={group.key} className="rounded-2xl border border-emerald-500/25 bg-slate-950 overflow-hidden shadow-xl">
+                  {/* Group User Name & Masti Video App DP Header */}
+                  <div className="p-4 bg-gradient-to-r from-emerald-950/50 via-slate-900 to-slate-900 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-12 h-12 rounded-2xl border-2 border-emerald-500/40 overflow-hidden bg-slate-950 flex items-center justify-center font-black text-emerald-300 shrink-0 shadow-md">
+                        {group.avatarUrl ? (
+                          <img
+                            src={group.avatarUrl}
+                            alt={group.displayName}
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(group.displayName)}`;
+                            }}
+                          />
+                        ) : (
+                          group.displayName.charAt(0).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-black text-white text-sm sm:text-base truncate">{group.displayName}</h4>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            {group.items.length} Approved
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                            Masti ID: {group.userId}
+                          </span>
+                        </div>
+                        {group.userEmail && (
+                          <span className="text-[11px] font-mono text-slate-400 block truncate">{group.userEmail}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-left sm:text-right shrink-0">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Approved Paid</span>
+                      <span className="text-lg font-black text-emerald-400 font-mono">₹{group.totalPaid.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  {/* Permanent Entries List */}
+                  <div className="divide-y divide-slate-800/80">
+                    {group.items.map(tx => (
+                      <div key={tx.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs hover:bg-slate-900/40 transition-colors">
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-black text-emerald-400 text-sm">₹{Number(tx.amount).toFixed(2)}</span>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                              <Calendar className="w-3 h-3" />
+                              <span>Date: {tx.day} | Month: {tx.month} | Year: {tx.year}</span>
+                            </span>
+                            {tx.panNumber && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                PAN: {tx.panNumber}{tx.panHolderName ? ` (${tx.panHolderName})` : ''}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-slate-900 text-emerald-300 border border-emerald-500/30">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Permanent Record</span>
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-300 font-mono break-all">
+                            {tx.accountInfo}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
+                            <span>Approved On: <strong className="text-slate-200">{tx.fullDateLabel}</strong></span>
+                            {tx.accountHolderName && tx.accountHolderName !== group.displayName && (
+                              <span>Bank Holder: <strong className="text-slate-200">{tx.accountHolderName}</strong></span>
+                            )}
+                            <span>Method: <strong className="uppercase text-slate-200">{tx.method.replace('_', ' ')}</strong></span>
+                            <span>UTR / Ref: <strong className="font-mono text-cyan-300 select-all">{tx.transactionRef}</strong></span>
+                            <span>UID: <strong className="font-mono text-violet-300">{tx.userId}</strong></span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(
+                              `[${group.displayName}]\nMasti ID: ${tx.userId}\nAmount: ₹${Number(tx.amount).toFixed(2)}\nDate: ${tx.day} ${tx.month} ${tx.year}\nPAN: ${tx.panNumber || 'N/A'}\nAccount: ${tx.accountInfo}\nUTR: ${tx.transactionRef}`,
+                              'Transaction Record'
+                            )}
+                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3 text-indigo-400" />
+                            <span>Copy</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="rounded-2xl border border-slate-800 bg-slate-950 overflow-hidden shadow-xl">
         {filteredRequests.length === 0 ? (
           <div className="p-8 sm:p-12 text-center text-slate-500">
@@ -335,7 +647,9 @@ export const WithdrawalRequests: React.FC = () => {
               <AlertCircle className="w-9 h-9 text-slate-600" />
               <p className="font-bold text-slate-300 text-sm">Koi Withdrawal Request Nahi Mili</p>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Masti Video App par jab koi user Bank ya UPI se withdraw karega, to unka Amount, Naam, Account Number, Bank Name, IFSC aur UPI yahan aa jayega.
+                {isAdmin
+                  ? 'Masti Video App par jab koi user Bank ya UPI se withdraw karega, to unka Amount, Naam, Account Number, Bank Name, IFSC aur UPI yahan aa jayega.'
+                  : 'Abhi aapke account me koi withdrawal request nahi hai.'}
               </p>
             </div>
           </div>
@@ -346,6 +660,7 @@ export const WithdrawalRequests: React.FC = () => {
               {filteredRequests.map(r => {
                 const isBank = r.method === 'bank_transfer' || r.method === 'bank';
                 const holderName = r.accountHolderName || r.userName || 'Masti Creator';
+                const mastiAppName = (r.userName && r.userName.trim()) || holderName;
                 const bankName = r.bankName || (isBank ? 'Bank Transfer' : undefined);
 
                 return (
@@ -357,21 +672,21 @@ export const WithdrawalRequests: React.FC = () => {
                           {r.avatarUrl ? (
                             <img
                               src={r.avatarUrl}
-                              alt={holderName}
+                              alt={mastiAppName}
                               className="w-full h-full object-cover"
                               onError={(e) => {
-                                (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(holderName)}`;
+                                (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(mastiAppName)}`;
                               }}
                             />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-600 to-indigo-700 text-white font-extrabold text-xs">
-                              {holderName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
+                              {mastiAppName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
                             </div>
                           )}
                         </div>
                         <div className="min-w-0">
                           <div className="font-extrabold text-white text-sm truncate flex items-center gap-1.5">
-                            <span>{holderName}</span>
+                            <span>{mastiAppName}</span>
                           </div>
                           <div className="text-[10px] text-violet-400 font-mono font-bold truncate">
                             UID: {r.userId}
@@ -488,6 +803,27 @@ export const WithdrawalRequests: React.FC = () => {
                         </div>
                       )}
 
+                      {/* PAN Card Detail */}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-[11px] text-slate-400">PAN Card:</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-amber-300 bg-slate-950 px-2 py-0.5 rounded border border-amber-500/30 select-all">
+                            {r.panNumber || 'Not Provided'}
+                            {r.panHolderName ? ` (${r.panHolderName})` : ''}
+                          </span>
+                          {r.panNumber && (
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(r.panNumber!, 'PAN Number')}
+                              className="p-1 text-slate-400 hover:text-white rounded bg-slate-800"
+                              title="Copy PAN Number"
+                            >
+                              {copiedKey === 'PAN Number' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
                       {/* Transaction Reference / UTR */}
                       <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
                         <span>Ref / UTR:</span>
@@ -517,7 +853,7 @@ export const WithdrawalRequests: React.FC = () => {
                         <span>Details</span>
                       </button>
 
-                      {r.status === 'pending' && (
+                      {isAdmin && r.status === 'pending' && (
                         <>
                           <button
                             type="button"
@@ -546,7 +882,7 @@ export const WithdrawalRequests: React.FC = () => {
               })}
             </div>
 
-            {selectedIds.length > 0 && (
+            {isAdmin && selectedIds.length > 0 && (
               <div className="flex items-center justify-between bg-slate-900 border border-violet-500/30 px-5 py-3 rounded-2xl mb-4">
                 <span className="text-xs font-bold text-violet-300">
                   {selectedIds.length} request(s) selected
@@ -579,20 +915,22 @@ export const WithdrawalRequests: React.FC = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 bg-slate-900/60 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    <th className="p-4 w-10 text-center">
-                      <input
-                        type="checkbox"
-                        checked={filteredRequests.length > 0 && selectedIds.length === filteredRequests.length}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedIds(filteredRequests.map(r => r.id));
-                          } else {
-                            setSelectedIds([]);
-                          }
-                        }}
-                        className="rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer"
-                      />
-                    </th>
+                    {isAdmin && (
+                      <th className="p-4 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={filteredRequests.length > 0 && selectedIds.length === filteredRequests.length}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedIds(filteredRequests.map(r => r.id));
+                            } else {
+                              setSelectedIds([]);
+                            }
+                          }}
+                          className="rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer"
+                        />
+                      </th>
+                    )}
                     <th className="p-4">Creator / User ID</th>
                     <th className="p-4">Withdraw Amount</th>
                     <th className="p-4">Payment Method</th>
@@ -607,25 +945,28 @@ export const WithdrawalRequests: React.FC = () => {
                   {filteredRequests.map(r => {
                     const isBank = r.method === 'bank_transfer' || r.method === 'bank';
                     const holderName = r.accountHolderName || r.userName || 'Masti Creator';
+                    const mastiAppName = (r.userName && r.userName.trim()) || holderName;
                     const bankName = r.bankName || (isBank ? 'State Bank of India' : undefined);
 
                     return (
                       <tr key={r.id} className="hover:bg-slate-900/40 transition-colors">
-                        {/* Checkbox */}
-                        <td className="p-4 text-center">
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(r.id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setSelectedIds(prev => [...prev, r.id]);
-                              } else {
-                                setSelectedIds(prev => prev.filter(id => id !== r.id));
-                              }
-                            }}
-                            className="rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer"
-                          />
-                        </td>
+                        {/* Checkbox (Admin only) */}
+                        {isAdmin && (
+                          <td className="p-4 text-center">
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.includes(r.id)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedIds(prev => [...prev, r.id]);
+                                } else {
+                                  setSelectedIds(prev => prev.filter(id => id !== r.id));
+                                }
+                              }}
+                              className="rounded bg-slate-950 border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer"
+                            />
+                          </td>
+                        )}
                         {/* Creator */}
                         <td className="p-4">
                           <div className="flex items-center gap-3">
@@ -633,21 +974,21 @@ export const WithdrawalRequests: React.FC = () => {
                               {r.avatarUrl ? (
                                 <img
                                   src={r.avatarUrl}
-                                  alt={holderName}
+                                  alt={mastiAppName}
                                   className="w-full h-full object-cover"
                                   onError={(e) => {
-                                    (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(holderName)}`;
+                                    (e.currentTarget as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(mastiAppName)}`;
                                   }}
                                 />
                               ) : (
                                 <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-600 to-indigo-700 text-white font-extrabold text-xs">
-                                  {holderName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
+                                  {mastiAppName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
                                 </div>
                               )}
                             </div>
                             <div className="flex flex-col gap-0.5">
                               <span className="font-extrabold text-white text-xs sm:text-sm">
-                                {holderName}
+                                {mastiAppName}
                               </span>
                               <span className="text-[10px] text-violet-400 font-mono font-bold">
                                 UID: {r.userId}
@@ -755,6 +1096,26 @@ export const WithdrawalRequests: React.FC = () => {
                               </div>
                             )}
 
+                            {/* PAN Card Detail */}
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-slate-400 font-medium">PAN Card:</span>
+                              <div className="flex items-center gap-1">
+                                <span className="font-mono font-bold text-amber-300 bg-slate-950 px-1.5 py-0.5 rounded border border-amber-500/30 select-all">
+                                  {r.panNumber || 'Not Provided'}
+                                </span>
+                                {r.panNumber && (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(r.panNumber!, 'PAN Number')}
+                                    className="p-1 text-slate-400 hover:text-white"
+                                    title="Copy PAN Card"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
                             <div className="pt-1 border-t border-slate-800 flex justify-end">
                               <button
                                 type="button"
@@ -805,16 +1166,18 @@ export const WithdrawalRequests: React.FC = () => {
                             >
                               <FileText className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePayout(r.id)}
-                              className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/80 text-rose-400 hover:text-white border border-rose-900/50"
-                              title="Delete Request"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePayout(r.id)}
+                                className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/80 text-rose-400 hover:text-white border border-rose-900/50"
+                                title="Delete Request"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
-                            {r.status === 'pending' ? (
+                            {isAdmin && r.status === 'pending' ? (
                               <>
                                 <button
                                   type="button"
@@ -839,7 +1202,9 @@ export const WithdrawalRequests: React.FC = () => {
                                 </button>
                               </>
                             ) : (
-                              <span className="text-[10px] font-bold text-slate-500 px-2">Processed</span>
+                              <span className="text-[10px] font-bold text-slate-500 px-2">
+                                {r.status === 'pending' ? 'Awaiting Admin' : 'Processed'}
+                              </span>
                             )}
                           </div>
                         </td>
@@ -852,6 +1217,7 @@ export const WithdrawalRequests: React.FC = () => {
           </>
         )}
       </div>
+      )}
 
       {/* APPROVAL MODAL */}
       {approvingItem && typeof document !== 'undefined' && createPortal(
@@ -915,13 +1281,20 @@ export const WithdrawalRequests: React.FC = () => {
                   </div>
                 </>
               ) : (
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>UPI ID:</span>
-                  <span className="font-mono font-bold text-violet-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 select-all">
-                    {approvingItem.upiId || approvingItem.accountInfo}
-                  </span>
-                </div>
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>UPI ID:</span>
+                    <span className="font-mono font-bold text-violet-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 select-all">
+                      {approvingItem.upiId || approvingItem.accountInfo}
+                    </span>
+                  </div>
               )}
+              <div className="flex items-center justify-between text-slate-300 pt-1 border-t border-slate-800/80">
+                <span>PAN Card Detail:</span>
+                <span className="font-mono font-bold text-amber-300 bg-slate-900 px-2 py-0.5 rounded border border-amber-500/30 select-all">
+                  {approvingItem.panNumber || 'Not Provided'}
+                  {approvingItem.panHolderName ? ` (${approvingItem.panHolderName})` : ''}
+                </span>
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -1067,6 +1440,13 @@ export const WithdrawalRequests: React.FC = () => {
                   </div>
                 )}
                 <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
+                  <span className="text-slate-400">PAN Card Number:</span>
+                  <span className="font-mono font-bold text-amber-300 select-all">
+                    {selectedReceipt.panNumber || 'Not Provided'}
+                    {selectedReceipt.panHolderName ? ` (${selectedReceipt.panHolderName})` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
                   <span className="text-slate-400">Transaction Ref / UTR:</span>
                   <span className="font-mono text-slate-300 select-all">{selectedReceipt.transactionRef}</span>
                 </div>

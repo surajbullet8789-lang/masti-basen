@@ -53,7 +53,7 @@ export const CloudinaryStyleConnectModal: React.FC<{ isOpen: boolean; onClose: (
   const defaultHost = 'https://masti-base.lovable.app';
   const customHost = typeof window !== 'undefined' ? (localStorage.getItem('mb_custom_server_url') || defaultHost) : defaultHost;
   const currentHost = customHost;
-  const apiKey = user?.apiKey || 'mb_live_1234567890abcdef';
+  const apiKey = user?.apiKey || 'SIGN_IN_TO_VIEW_YOUR_API_KEY';
   const cloudName = 'masti-video-cloud';
 
   const handleCopy = (text: string, label: string) => {

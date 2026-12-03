@@ -7,16 +7,18 @@ import {
   Sparkles, ShieldCheck, ArrowUpRight, Key, Lock, Terminal, Layers
 } from 'lucide-react';
 import { useToast } from './Toast';
+import { useAuth } from '../context/AuthContext.js';
 import { PUBLIC_SERVER_URL } from '../utils/apiUrl.js';
 
 export const EasyConnectWizard: React.FC = () => {
+  const { user, isAuthenticated, token } = useAuth();
   const { showToast } = useToast();
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
   const [selectedTech, setSelectedTech] = useState<'masti_360' | 'replit_prompt' | 'flutter' | 'android_native' | 'reactnative' | 'curl'>('masti_360');
   const [testResult, setTestResult] = useState<any | null>(null);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
   const [feedVideos, setFeedVideos] = useState<any[]>([]);
-  const [apiKey, setApiKey] = useState<string>('mb_live_usr_masti_cinema');
+  const [apiKey, setApiKey] = useState<string>(user?.apiKey || 'SIGN_IN_TO_VIEW_YOUR_API_KEY');
   const [showKey, setShowKey] = useState<boolean>(false);
 
   // Automatically detect current server host origin
@@ -190,35 +192,50 @@ export const getMonetizationData = async (userEmailOrId) => {
   return res.data.data; // { walletBalance, totalEarnings, rpm: 28.50, totalViews, payouts }
 };
 
-export const requestUpiPayout = async (userId, amount, upiId) => {
+export const requestUpiPayout = async (userId, amount, upiId, panNumber, panHolderName) => {
   const res = await axios.post(\`\${MASTI_BASH_API_URL}/api/v1/social/monetization/payout\`, {
     userId,
     amount,
     method: 'upi',
-    accountInfo: upiId
+    accountInfo: upiId,
+    panNumber,
+    panHolderName
   });
   return res.data;
 };`;
 
   const fetchQuickKey = async () => {
+    if (!isAuthenticated || !user) {
+      setApiKey('SIGN_IN_TO_VIEW_YOUR_API_KEY');
+      return;
+    }
+    if (user.apiKey) {
+      setApiKey(user.apiKey);
+    }
     try {
-      const res = await fetch('/api/auth/quick-key');
+      const savedToken = token || (typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null);
+      if (!savedToken) return;
+      const res = await fetch('/api/auth/quick-key', {
+        headers: { Authorization: `Bearer ${savedToken}` }
+      });
       const data = await res.json();
       if (data.apiKey) {
         setApiKey(data.apiKey);
       }
     } catch {
-      // fallback to default
+      // keep user key if already present
     }
   };
 
   const handleTestConnection = async () => {
     setTestingEndpoint(true);
     try {
+      const headers: Record<string, string> = {};
+      if (isAuthenticated && apiKey && !apiKey.includes('SIGN_IN')) {
+        headers['x-api-key'] = apiKey;
+      }
       const res = await fetch('/api/videos/feed', {
-        headers: {
-          'x-api-key': apiKey
-        }
+        headers
       });
       const data = await res.json();
       setTestResult(data);
@@ -237,7 +254,7 @@ export const requestUpiPayout = async (userId, amount, upiId) => {
   useEffect(() => {
     fetchQuickKey();
     handleTestConnection();
-  }, []);
+  }, [isAuthenticated, user?.id, user?.apiKey]);
 
   // Replit One-Prompt Integration Instructions with API Key
   const replitAiPrompt = `Connect our Masti Video app to the MastiBase Cloud backend using this API Key & Base URL:
@@ -246,7 +263,7 @@ export const requestUpiPayout = async (userId, amount, upiId) => {
 - Base Server URL: "${currentBaseUrl}"
 - API Key Header: "x-api-key: ${apiKey}"
 - Replit Secret / Env Variable: MASTI_API_KEY="${apiKey}"
-- Master Creator / Admin Email: "rajkalikumar8789@gmail.com"
+- Your Creator Account Email: "${user?.email || 'your-email@gmail.com'}"
 
 2. LIVE SOCIAL, SAVE & SHARE ENDPOINTS:
 - Feed: GET ${currentBaseUrl}/api/videos/feed (Returns multi-quality video URLs, Creator DP, Blue Tick isVerified, Likes, Comments, Saves, Shares)
@@ -635,14 +652,14 @@ curl -X PUT "${currentBaseUrl}/api/videos/social/profile/me" \\
   const sampleVideo = feedVideos.length > 0 ? feedVideos[0] : {
     id: "med_video1",
     title: "Super Dance Reel 💃",
-    caption: "#masti #trending #dance viral short by Rajkali",
+    caption: "#masti #trending #dance viral short by Masti Creator",
     videoUrl: "/sample_video_1.mp4",
     thumbnailUrl: "/sample_thumb_1.jpg",
     profile: {
-      id: "usr_rajkali",
-      name: "Rajkali Kumar",
-      username: "rajkali8789",
-      avatarUrl: "https://api.dicebear.com/7.x/bottts/svg?seed=rajkali",
+      id: user?.id || "usr_creator",
+      name: user?.name || "Masti Creator",
+      username: "masti_creator",
+      avatarUrl: "https://api.dicebear.com/7.x/bottts/svg?seed=creator",
       followersCount: 1420,
       followingCount: 230,
       isVerified: true
@@ -757,7 +774,7 @@ curl -X PUT "${currentBaseUrl}/api/videos/social/profile/me" \\
           <div className="md:col-span-4 p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-0.5">
             <div className="text-[10px] text-slate-400 uppercase font-mono">Header Name</div>
             <div className="font-mono text-xs font-bold text-cyan-300">
-              x-api-key: {showKey ? apiKey.slice(0, 12) + '...' : 'mb_live_...'}
+              x-api-key: {isAuthenticated ? (showKey ? apiKey.slice(0, 12) + '...' : 'mb_live_...') : 'SIGN_IN_TO_VIEW'}
             </div>
           </div>
         </div>

@@ -34,7 +34,7 @@ export const ConnectHub: React.FC = () => {
   
   // Playground state
   const [selectedEndpoint, setSelectedEndpoint] = useState<string>('GET /api/videos/feed');
-  const [testUserId, setTestUserId] = useState('rajkalikumar8789@gmail.com');
+  const [testUserId, setTestUserId] = useState(user?.email || '');
   const [playgroundResponse, setPlaygroundResponse] = useState<string | null>(null);
   const [isRunningPlayground, setIsRunningPlayground] = useState(false);
   const [responseStatus, setResponseStatus] = useState<number | null>(null);
@@ -52,9 +52,9 @@ export const ConnectHub: React.FC = () => {
   // Automatically detect current server host origin
   const currentBaseUrl = PUBLIC_SERVER_URL;
   
-  const activeApiKey = keys[0]?.key || user?.apiKey || 'mb_live_usr_masti_cinema';
-  const currentUserEmail = user?.email || 'rajkalikumar8789@gmail.com';
-  const currentUserName = user?.name || 'Rajkali Kumar';
+  const activeApiKey = isAuthenticated ? (keys[0]?.key || user?.apiKey || 'GENERATE_OR_COPY_YOUR_KEY') : 'SIGN_IN_TO_VIEW_YOUR_API_KEY';
+  const currentUserEmail = user?.email || 'your-email@gmail.com';
+  const currentUserName = user?.name || 'Creator';
 
   const copyText = (text: string, label: string) => {
     navigator.clipboard.writeText(text);
@@ -64,15 +64,26 @@ export const ConnectHub: React.FC = () => {
   };
 
   useEffect(() => {
-    loadKeys();
+    setTestUserId(user?.email || '');
+    if (isAuthenticated && user) {
+      loadKeys();
+    } else {
+      setKeys([]);
+    }
     fetchRealMedia();
-  }, []);
+  }, [isAuthenticated, user?.id, user?.email]);
 
   const loadKeys = async () => {
+    if (!isAuthenticated) {
+      setKeys([]);
+      return;
+    }
     try {
       const res = await api.getApiKeys();
       if (res.success && Array.isArray(res.data)) {
         setKeys(res.data);
+      } else {
+        setKeys([]);
       }
     } catch (err: any) {
       console.error(err);
@@ -140,11 +151,17 @@ export const ConnectHub: React.FC = () => {
     const startTime = performance.now();
 
     try {
+      const savedToken = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
+      const baseHeaders: Record<string, string> = {};
+      if (isAuthenticated && activeApiKey && !activeApiKey.includes('SIGN_IN') && !activeApiKey.includes('GENERATE')) {
+        baseHeaders['x-api-key'] = activeApiKey;
+      }
+      if (savedToken) {
+        baseHeaders['Authorization'] = `Bearer ${savedToken}`;
+      }
       let url = '/api/videos/feed';
       let options: RequestInit = {
-        headers: {
-          'x-api-key': activeApiKey
-        }
+        headers: baseHeaders
       };
 
       if (selectedEndpoint === 'GET /api/videos/feed') {
@@ -157,7 +174,7 @@ export const ConnectHub: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-api-key': activeApiKey
+            ...baseHeaders
           },
           body: JSON.stringify({
             email: testUserId || currentUserEmail,
@@ -412,13 +429,15 @@ export const getWalletData = async (userEmail) => {
   return data.data;
 };
 
-// 6. Request Instant UPI / Bank Payout
-export const requestPayout = async (userEmail, amount, method = 'upi', accountInfo) => {
+// 6. Request Instant UPI / Bank Payout (with PAN Card detail)
+export const requestPayout = async (userEmail, amount, method = 'upi', accountInfo, panNumber, panHolderName) => {
   const { data } = await client.post('/api/v1/social/monetization/payout', {
     userId: userEmail,
     amount,
     method,
-    accountInfo
+    accountInfo,
+    panNumber,
+    panHolderName
   });
   return data;
 };
@@ -993,7 +1012,7 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
                     type="text"
                     value={testUserId}
                     onChange={(e) => setTestUserId(e.target.value)}
-                    placeholder="rajkalikumar8789@gmail.com"
+                    placeholder="your-email@gmail.com"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500"
                   />
                 </div>

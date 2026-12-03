@@ -131,6 +131,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const [encodingProgress, setEncodingProgress] = useState<string | null>(null);
   const targetSeekTimeRef = useRef<number | null>(null);
   const wasPlayingRef = useRef<boolean>(false);
+  const shouldAutoPlayRef = useRef<boolean>(true);
 
   // Quick edit title & caption state
   const [isEditingMeta, setIsEditingMeta] = useState(false);
@@ -165,10 +166,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const { user } = useAuth();
   const { showToast } = useToast();
+  const currentMediaRef = useRef<MediaFile | null>(media);
 
   useEffect(() => {
+    currentMediaRef.current = media;
     setCurrentMedia(media);
   }, [media]);
+
+  const updateMediaAndNotify = (targetId: string, patch: Partial<MediaFile>) => {
+    const base = currentMediaRef.current || media;
+    if (!base || base.id !== targetId) return;
+    const updated = { ...base, ...patch };
+    currentMediaRef.current = updated;
+    setCurrentMedia(updated);
+    onMediaUpdated?.(updated);
+  };
 
   const activeItem = currentMedia || media;
   const resolvedUrl = activeItem ? resolveMediaUrl(activeItem.fileUrl) : '';
@@ -194,6 +206,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     }
     setShowQualityMenu(false);
     targetSeekTimeRef.current = null;
+    shouldAutoPlayRef.current = Boolean(media?.id);
   }, [media?.id]);
 
   useEffect(() => {
@@ -265,15 +278,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
       // Record 1 real view per modal open on this media
       if (activeItem.id && !recordedViewIdsRef.current.has(activeItem.id)) {
-        recordedViewIdsRef.current.add(activeItem.id);
-        api.recordView(activeItem.id, user?.id || user?.email).then((vRes) => {
+        const viewedMediaId = activeItem.id;
+        recordedViewIdsRef.current.add(viewedMediaId);
+        api.recordView(viewedMediaId, user?.id || user?.email).then((vRes) => {
           if (vRes?.success && typeof vRes.viewsCount === 'number') {
             setViewsCount(vRes.viewsCount);
-            setCurrentMedia(prev => {
-              const updated = prev ? { ...prev, viewsCount: vRes.viewsCount } : prev;
-              if (updated) onMediaUpdated?.(updated);
-              return updated;
-            });
+            updateMediaAndNotify(viewedMediaId, { viewsCount: vRes.viewsCount });
           }
         }).catch(() => {});
       }
@@ -350,16 +360,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const handleToggleLike = async () => {
     if (!media) return;
+    const targetId = media.id;
     try {
-      const res = await api.toggleLike(media.id, user?.id, user?.name);
+      const res = await api.toggleLike(targetId, user?.id, user?.name);
       if (res.success && res.data) {
         setIsLiked(res.data.isLiked);
         setLikesCount(res.data.likesCount);
-        setCurrentMedia(prev => {
-          const updated = prev ? { ...prev, likesCount: res.data.likesCount } : prev;
-          if (updated) onMediaUpdated?.(updated);
-          return updated;
-        });
+        updateMediaAndNotify(targetId, { likesCount: res.data.likesCount });
         showToast('info', res.data.isLiked ? 'Liked' : 'Unliked', res.data.isLiked ? 'Saved to your favorites' : 'Like removed');
       }
     } catch (err: any) {
@@ -369,18 +376,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const handleToggleBookmark = async () => {
     if (!media) return;
+    const targetId = media.id;
     try {
-      const res = await api.toggleBookmark(media.id, user?.email || user?.id);
+      const res = await api.toggleBookmark(targetId, user?.email || user?.id);
       if (res.success) {
         const nextSaved = res.isBookmarked ?? !isBookmarked;
         const nextSavesCount = res.savesCount ?? (nextSaved ? bookmarksCount + 1 : Math.max(0, bookmarksCount - 1));
         setIsBookmarked(nextSaved);
         setBookmarksCount(nextSavesCount);
-        setCurrentMedia(prev => {
-          const updated = prev ? { ...prev, savesCount: nextSavesCount } : prev;
-          if (updated) onMediaUpdated?.(updated);
-          return updated;
-        });
+        updateMediaAndNotify(targetId, { savesCount: nextSavesCount });
         showToast('success', nextSaved ? 'Saved to Bookmarks' : 'Removed from Bookmarks', nextSaved ? 'Video saved to your collection.' : 'Video removed from saved collection.');
       }
     } catch (err: any) {
@@ -420,19 +424,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   const handleShareVideo = async () => {
     if (!media) return;
+    const targetId = media.id;
     const url = window.location.origin + resolveMediaUrl(media.fileUrl);
     try {
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(url);
       }
-      const res = await api.recordShare(media.id, 'clipboard', url, user?.id);
+      const res = await api.recordShare(targetId, 'clipboard', url, user?.id);
       if (res.success && res.data) {
         setSharesCount(res.data.totalShares);
-        setCurrentMedia(prev => {
-          const updated = prev ? { ...prev, sharesCount: res.data.totalShares } : prev;
-          if (updated) onMediaUpdated?.(updated);
-          return updated;
-        });
+        updateMediaAndNotify(targetId, { sharesCount: res.data.totalShares });
       }
       showToast('success', 'Link Copied & Share Saved', 'Video streaming URL copied to clipboard.');
     } catch (err: any) {
@@ -442,8 +443,36 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   if (!media || typeof document === 'undefined') return null;
 
+  const attemptAutoPlay = (videoEl: HTMLVideoElement | null) => {
+    if (!videoEl || !shouldAutoPlayRef.current) return;
+    shouldAutoPlayRef.current = false;
+    const playPromise = videoEl.play();
+    if (playPromise !== undefined) {
+      playPromise
+        .then(() => {
+          setIsPlaying(true);
+          setHasError(false);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError') return;
+          if (err?.name === 'NotAllowedError') {
+            videoEl.muted = true;
+            setIsMuted(true);
+            videoEl
+              .play()
+              .then(() => {
+                setIsPlaying(true);
+                setHasError(false);
+              })
+              .catch(() => {});
+          }
+        });
+    }
+  };
+
   const togglePlay = () => {
     if (videoRef.current) {
+      shouldAutoPlayRef.current = false;
       if (!videoRef.current.paused) {
         videoRef.current.pause();
         setIsPlaying(false);
@@ -788,6 +817,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               ref={videoRef}
               key={activeVideoUrl}
               src={activeVideoUrl}
+              autoPlay
               playsInline
               preload="auto"
               onTimeUpdate={() => {
@@ -818,10 +848,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   if (wasPlayingRef.current) {
                     videoRef.current.play().catch(e => console.warn('Quality resume notice:', e));
                   }
+                } else {
+                  attemptAutoPlay(videoRef.current);
                 }
               }}
-              onCanPlay={() => setIsLoading(false)}
-              onPlay={() => setIsPlaying(true)}
+              onCanPlay={() => {
+                setIsLoading(false);
+                if (targetSeekTimeRef.current === null && videoRef.current?.paused) {
+                  attemptAutoPlay(videoRef.current);
+                }
+              }}
+              onPlay={() => {
+                shouldAutoPlayRef.current = false;
+                setIsPlaying(true);
+              }}
               onPause={() => setIsPlaying(false)}
               onError={() => {
                 setIsLoading(false);
@@ -1621,13 +1661,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
           media={activeItem}
           isOpen={showCommentsDrawer}
           onClose={() => setShowCommentsDrawer(false)}
-          onCommentsUpdated={(_mediaId, count) => {
+          onCommentsUpdated={(updatedMediaId, count) => {
             setCommentsCount(count);
-            setCurrentMedia(prev => {
-              const updated = prev ? { ...prev, commentsCount: count } : prev;
-              if (updated) onMediaUpdated?.(updated);
-              return updated;
-            });
+            updateMediaAndNotify(updatedMediaId, { commentsCount: count });
           }}
         />
       )}

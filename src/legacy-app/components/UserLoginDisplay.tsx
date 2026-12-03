@@ -61,16 +61,10 @@ const resizeProfilePhoto = (file: File): Promise<string> =>
   });
 
 export const UserLoginDisplay: React.FC = () => {
-  const { user, token, isAuthenticated, isAdmin, loginWithFirebase, loginWithGoogle, logout, updateSessionUser } = useAuth();
+  const { user, token, isAuthenticated, isAdmin, signInWithFirebaseGoogle, logout, updateSessionUser } = useAuth();
   
   const [activeTab, setActiveTab] = useState<'profile' | 'mapping' | 'mobile_code' | 'api_test'>('profile');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  
-  // Custom Login State
-  const [customEmail, setCustomEmail] = useState('');
-  const [customName, setCustomName] = useState('');
-  const [customUid, setCustomUid] = useState('');
-  const [firebaseTokenInput, setFirebaseTokenInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -134,34 +128,20 @@ export const UserLoginDisplay: React.FC = () => {
     setTimeout(() => setCopiedKey(null), 2500);
   };
 
-  const handleCustomFirebaseLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleFirebaseGoogleSignIn = async () => {
     setIsSubmitting(true);
     setStatusMessage(null);
-
-    const tokenOrUid = firebaseTokenInput.trim() || customUid.trim() || `fb_${Date.now()}`;
-    const email = customEmail.trim() || undefined;
-    const name = customName.trim() || undefined;
-
-    const res = await loginWithFirebase(tokenOrUid, email, name);
-    setIsSubmitting(false);
-
-    if (res.success) {
-      setStatusMessage({ type: 'success', text: 'Successfully logged in & mapped to MastiBase!' });
-    } else {
-      setStatusMessage({ type: 'error', text: res.error || 'Login failed' });
-    }
-  };
-
-  const handleQuickDemoLogin = async (demoEmail: string, demoName: string) => {
-    setIsSubmitting(true);
-    setStatusMessage(null);
-    const res = await loginWithGoogle(demoEmail, demoName);
+    const res = await signInWithFirebaseGoogle();
     setIsSubmitting(false);
     if (res.success) {
-      setStatusMessage({ type: 'success', text: `Switched to ${demoName} (${demoEmail})` });
+      setStatusMessage({
+        type: 'success',
+        text: res.recoveredAccount
+          ? 'Firebase account verified & purana data recover ho gaya!'
+          : 'Successfully signed in with Firebase Google!'
+      });
     } else {
-      setStatusMessage({ type: 'error', text: res.error || 'Quick login failed' });
+      setStatusMessage({ type: 'error', text: res.error || 'Firebase Google sign-in failed' });
     }
   };
 
@@ -555,126 +535,49 @@ export const UserLoginDisplay: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick Login & Switch Form */}
+          {/* Verified Firebase Account Security Panel */}
           <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 shadow-sm space-y-5">
             <div>
               <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <LogIn className="w-5 h-5 text-amber-500" />
-                <span>Login or Sync with Gmail</span>
+                <ShieldCheck className="w-5 h-5 text-emerald-500" />
+                <span>Firebase Account Security</span>
               </h3>
               <p className="text-xs text-gray-500 mt-1">
-                Authenticate with any Gmail address or Firebase UID. MastiBase will automatically link or create your permanent user record.
+                Every Gmail login is verified with Firebase Authentication (masti-video-ed711). Your data and API key stay strictly isolated to your account.
               </p>
             </div>
 
-            {/* Quick Demo Accounts */}
-            <div>
-              <div className="mb-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider block">
-                    👑 Admin Account Login
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-amber-500 text-slate-950">
-                    OWNER
-                  </span>
+            {isAuthenticated && user ? (
+              <div className="space-y-3 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2">
+                <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                  Verified Session Active
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleQuickDemoLogin('rajkalikumar8789@gmail.com', 'Raj Kali Kumar')}
-                  disabled={isSubmitting}
-                  className="w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-left bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-extrabold transition-all text-xs cursor-pointer shadow-lg shadow-amber-500/10"
-                >
-                  <div>
-                    <div className="font-extrabold">Raj Kali Kumar (Admin)</div>
-                    <div className="text-[10px] font-mono text-amber-100 opacity-90">rajkalikumar8789@gmail.com</div>
-                  </div>
-                  <div className="flex items-center gap-1 bg-amber-700/40 px-2 py-1 rounded-lg text-[10px]">
-                    <span>Login</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </div>
-                </button>
-                <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-tight">
-                  Click on this button to instantly log in as the official Admin of Masti Video App and unlock the <strong>Withdrawal Request</strong> console and <strong>Admin Console</strong>.
+                <div className="text-gray-600 dark:text-gray-300">
+                  Gmail: <span className="font-mono font-semibold">{user.email}</span>
+                </div>
+                <div className="text-gray-600 dark:text-gray-300">
+                  Role: <span className="font-semibold uppercase">{user.role}</span>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 pt-1">
+                  Agar kabhi aapka Gmail Firebase se delete ho jaye, toh Sign In modal me apna wahi Gmail aur naya password daal kar data recover kar sakte hain.
                 </p>
               </div>
-
-              <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider block mb-2">
-                Quick Select Creator
-              </label>
-              <div className="space-y-1.5">
-                {[
-                  { name: 'DJ Rahul Star', email: 'rahul.dj@masti.in' },
-                  { name: 'Priya Sharma (Dance)', email: 'priya.dance@masti.in' },
-                  { name: 'Kabir Tech Vlogs', email: 'kabir.vlogs@masti.in' },
-                  { name: 'Amit Comedy Show', email: 'amit.comedy@masti.in' }
-                ].map((demo) => (
-                  <button
-                    key={demo.email}
-                    onClick={() => handleQuickDemoLogin(demo.email, demo.name)}
-                    disabled={isSubmitting}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left bg-gray-50 hover:bg-amber-50/80 dark:bg-gray-800/40 dark:hover:bg-amber-950/30 border border-gray-200 dark:border-gray-700/60 transition-all text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-gray-900 dark:text-white">{demo.name}</div>
-                      <div className="text-gray-500 text-[11px] font-mono">{demo.email}</div>
-                    </div>
-                    <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
-                  </button>
-                ))}
+            ) : (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={handleFirebaseGoogleSignIn}
+                  disabled={isSubmitting}
+                  className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{isSubmitting ? 'Connecting to Firebase...' : 'Continue with Google (Firebase)'}</span>
+                </button>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                  Email aur Password se login ya account recovery ke liye upar diye gaye Sign In / Register button ka upyog karein.
+                </p>
               </div>
-            </div>
-
-            {/* Custom Gmail Form */}
-            <form onSubmit={handleCustomFirebaseLogin} className="space-y-3 pt-3 border-t border-gray-100 dark:border-gray-800">
-              <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider block">
-                Or Enter Custom Gmail / Firebase UID
-              </label>
-
-              <div>
-                <input
-                  type="email"
-                  placeholder="user@gmail.com"
-                  value={customEmail}
-                  onChange={(e) => setCustomEmail(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <div>
-                <input
-                  type="text"
-                  placeholder="Display Name (optional)"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <div>
-                <input
-                  type="text"
-                  placeholder="Firebase ID Token / UID (optional)"
-                  value={firebaseTokenInput}
-                  onChange={(e) => setFirebaseTokenInput(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white placeholder-gray-400 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting || (!customEmail && !firebaseTokenInput)}
-                className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all flex items-center justify-center gap-2"
-              >
-                {isSubmitting ? (
-                  <span>Syncing with MastiBase...</span>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Login & Map to MastiBase</span>
-                  </>
-                )}
-              </button>
-            </form>
+            )}
           </div>
         </div>
       )}

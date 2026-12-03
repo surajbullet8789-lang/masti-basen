@@ -25,7 +25,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
   initialTab = 'chat',
   defaultRecipientId
 }) => {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<'chat' | 'followers' | 'notifications' | 'monetization' | 'support'>(initialTab);
 
@@ -205,13 +205,17 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
       showToast('error', 'Required', 'Subject and message are required.');
       return;
     }
+    if (!user?.email) {
+      showToast('error', 'Sign In Required', 'Support ticket bhejne ke liye pehle login karein.');
+      return;
+    }
     setIsSubmittingSupport(true);
     try {
       const res = await api.submitSupportTicket({
         subject: supportSubject.trim(),
         message: supportMessage.trim(),
-        userName: user?.name || 'Rajkali Kumar',
-        userEmail: user?.email || 'rajkalikumar8789@gmail.com'
+        userName: user?.name || user.email.split('@')[0],
+        userEmail: user.email
       });
       if (res.success) {
         showToast('success', 'Ticket Submitted!', 'Support ticket sent to MastiBase successfully. Admin will reply soon.');
@@ -1179,7 +1183,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                   Help & Support Center ({supportTickets.length} Tickets)
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Raise support inquiries or view ticket resolution status and replies from Admin (Rajkali).
+                  Raise support inquiries or view ticket resolution status and replies from Support Admin.
                 </p>
               </div>
             </div>
@@ -1278,14 +1282,14 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                       <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-500/30 text-emerald-200 text-xs space-y-1">
                         <div className="font-bold flex items-center gap-1.5 text-emerald-400">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Admin Reply (Rajkali):
+                          Admin Reply:
                         </div>
                         <p>{ticket.adminReply}</p>
                       </div>
                     )}
 
                     {/* Admin Reply Input */}
-                    {ticket.status !== 'resolved' && (
+                    {isAdmin && ticket.status !== 'resolved' && (
                       <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
                         <input
                           type="text"
