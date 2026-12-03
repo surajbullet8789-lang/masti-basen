@@ -206,6 +206,19 @@ export interface SearchHistoryItem {
   createdAt: string;
 }
 
+export interface WatchEvent {
+  id: string;
+  mediaId: string;
+  userId: string;
+  watchTimeSec: number;
+  durationSec?: number;
+  completionRate: number;
+  replayed?: boolean;
+  loopCount?: number;
+  skipped?: boolean;
+  createdAt: string;
+}
+
 export interface ReportItem {
   id: string;
   reporterId: string;
@@ -409,6 +422,13 @@ export interface VideoFeedItem {
     isLiked?: boolean;
     isSaved?: boolean;
     isFollowing?: boolean;
+  };
+  recommendation?: {
+    score: number;
+    reason: string;
+    matchedTags: string[];
+    isColdStartBoost: boolean;
+    isDiscoverySlot: boolean;
   };
 }
 

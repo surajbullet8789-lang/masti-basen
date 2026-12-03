@@ -84,6 +84,8 @@ function MainLayout() {
         if (showSuccessToast) {
           showToast('Media library refreshed successfully', 'success');
         }
+      } else if (showSuccessToast) {
+        showToast(res?.error || 'Failed to refresh media', 'error');
       }
     } catch (err) {
       if (!silent) console.error('Error loading media:', err);
