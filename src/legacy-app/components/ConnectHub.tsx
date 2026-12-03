@@ -235,7 +235,8 @@ export const ConnectHub: React.FC = () => {
       - Firebase Auth Sync: POST "${currentBaseUrl}/api/auth/firebase-login"
         Payload: { "firebaseUid": "UID_123", "email": "user@gmail.com", "name": "Display Name", "avatarUrl": "https://...", "phoneNumber": "+91...", "username": "custom_username" }
       - Update User Profile (DP, Name, Username, Bio, Social Links): POST "${currentBaseUrl}/api/v1/social/user/sync"
-        Payload: { "userId": "user_id_or_email", "email": "user@gmail.com", "userName": "Display Name", "username": "handle", "userAvatar": "https://...", "bio": "Bio text", "socialLinks": { "instagram": "...", "youtube": "...", "facebook": "...", "website": "...", "whatsapp": "..." } }
+        Payload: { "userId": "user_id_or_email", "firebaseUid": "UID_123", "email": "user@gmail.com", "userName": "Display Name", "username": "handle", "userAvatar": "https://...", "bio": "Bio text", "socialLinks": { "instagram": "...", "youtube": "...", "facebook": "...", "website": "...", "whatsapp": "..." } }
+        (Optional one-time migration from legacy Firestore followers: pass real user IDs in "followerIds": ["uid_1", ...] & "followingIds": ["uid_2", ...]; NEVER send stale numeric "followersCount" on routine sync!)
       - Fetch Creator Profile Stats & Blue Tick Status: GET "${currentBaseUrl}/api/v1/social/user/:email/synced-profile"
         Returns exact real server counts & details (NEVER fake or cache stale local numbers):
         • "user.id", "user.name", "user.username", "avatarUrl", "bio", "socialLinks", "isVerified"
@@ -275,11 +276,13 @@ export const ConnectHub: React.FC = () => {
         Returns: { "success": true, "commentsCount": number, "comment": {...} }
       - Load Comments: GET "${currentBaseUrl}/api/v1/social/comments/:mediaId"
         Returns: { "success": true, "commentsCount": number, "comments": [...] }
-      - Follow / Unfollow Creator: POST "${currentBaseUrl}/api/v1/social/follow"
-        Payload: { "followerId": "my_email_or_id", "followingId": "target_creator_id" }
-        Returns: { "success": true, "isFollowing": true/false, "followersCount": number, "followingCount": number }
-      - Get Followers / Following Lists:
+      - Follow / Unfollow Creator (SINGLE SOURCE OF TRUTH): POST "${currentBaseUrl}/api/v1/social/follow"
+        Payload: { "followerId": "my_email_or_uid", "followingId": "target_creator_id_or_email" }
+        Returns: { "success": true, "isFollowing": true/false, "followersCount": number, "followingCount": number, "followerId": "...", "followingId": "..." }
+        (Always update Follow button & UI follower/following counts directly from this server response — NEVER write follow edges only to local Firestore!)
+      - Get Live Followers / Following Lists:
         GET "${currentBaseUrl}/api/v1/social/followers/:userId" & GET "${currentBaseUrl}/api/v1/social/following/:userId"
+        Returns: { "success": true, "followersCount": number, "followingCount": number, "data": [...] } (enriched with live avatarUrl, name, username, isVerified)
       - Save / Bookmark Video: POST "${currentBaseUrl}/api/v1/social/bookmark"
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com" }
         Returns: { "success": true, "isBookmarked": true/false, "savesCount": number }
@@ -358,8 +361,10 @@ export const ConnectHub: React.FC = () => {
         • "reelsAdFrequency": 4 (Show ad every N reels)
         • "testMode": true/false
 
-3. INTEGRATION DIRECTIVES:
-   - Single Source of Truth: NEVER hardcode, mock, or locally increment counts in UI state! Always display the exact counts ("viewsCount", "likesCount", "commentsCount", "sharesCount", "savesCount", "followersCount", "followingCount", "unreadCount") returned by MastiBase APIs, and re-fetch/sync with MastiBase on screen focus or pull-to-refresh so Masti Video App and MastiBase ALWAYS show identical real numbers.
+3. INTEGRATION DIRECTIVES (CRITICAL FOR LIVE 100% MATCH):
+   - Single Source of Truth (NO FIRESTORE COUNT MIXING): NEVER read, calculate, or overwrite "followersCount", "followingCount", "postsCount", "totalLikes", "totalComments", "totalShares", "totalSaves", or "totalViews" from Firebase Firestore documents or Firestore onSnapshot listeners! That causes Masti Video App and MastiBase to show different or jumping numbers. Always display the exact values returned by GET /api/v1/social/user/:emailOrId/synced-profile and GET /api/videos/feed.
+   - Live Auto-Refresh: Re-fetch GET /api/v1/social/user/:emailOrId/synced-profile on profile screen open, window focus, and every 5-8 seconds while visible so real followers and profile stats update live and identically across both apps.
+   - No Fake / Random Followers: Only call POST /api/v1/social/follow when a real logged-in user taps Follow/Unfollow. Never auto-follow, seed fake counts, or send stale numeric "followersCount" during routine user sync.
    - Ensure to handle null/missing data states gracefully (use loaders & fallbacks).
    - Display the Blue Tick Verification Badge dynamically beside creator profiles based on the "isVerified" boolean field.
    - Replace all static, local, or placeholder mockup data across your app's screens with the real API responses fetched using the above endpoints!`;

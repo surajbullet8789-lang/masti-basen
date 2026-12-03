@@ -144,6 +144,10 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   const [selectedCreatorDetail, setSelectedCreatorDetail] = useState<CreatorProfileItem | null>(null);
   const [loadingCreatorLive, setLoadingCreatorLive] = useState(false);
   const [creatorViewMode, setCreatorViewMode] = useState<'compact' | 'cards'>('compact');
+  const [selectedCreatorIds, setSelectedCreatorIds] = useState<string[]>([]);
+  const [deletingCreatorTarget, setDeletingCreatorTarget] = useState<CreatorProfileItem | null>(null);
+  const [isBulkDeletingCreators, setIsBulkDeletingCreators] = useState(false);
+  const [deletingCreatorsBusy, setDeletingCreatorsBusy] = useState(false);
 
   // User Folders Fullscreen Directory Modal state
   const [isUserFoldersFullscreenOpen, setIsUserFoldersFullscreenOpen] = useState(false);
@@ -187,8 +191,10 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   const { isAuthenticated, user, isAdmin } = useAuth();
   const { showToast } = useToast();
 
-  const fetchCreators = () => {
-    setLoadingCreators(true);
+  const fetchCreators = (silent = false) => {
+    if (!silent) {
+      setLoadingCreators(true);
+    }
     api.getCreators()
       .then((res) => {
         if (res.success && Array.isArray(res.data)) {
@@ -199,10 +205,21 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             return true;
           });
           setCreatorsList(uniqueCreators);
+          setSelectedCreatorDetail((prev) => {
+            if (!prev) return prev;
+            const match = uniqueCreators.find(
+              (c: CreatorProfileItem) => c.id === prev.id || (prev.email && c.email?.toLowerCase() === prev.email.toLowerCase())
+            );
+            return match ? { ...prev, ...match, monetization: match.monetization || prev.monetization } : prev;
+          });
         }
       })
       .catch((e: any) => console.warn('Could not fetch creators:', e?.message))
-      .finally(() => setLoadingCreators(false));
+      .finally(() => {
+        if (!silent) {
+          setLoadingCreators(false);
+        }
+      });
   };
 
   const fetchFolders = () => {
@@ -291,6 +308,34 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
   }, [isAuthenticated, user?.id, activeTab, media.length]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const silentSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchCreators(true);
+      if (user?.id) {
+        api.getFollowing(user.id).then((res) => {
+          if (res.success && Array.isArray(res.data)) {
+            const ids = res.data.map((f: any) => f.followingId);
+            setFollowingUserIds(new Set(ids));
+          }
+        }).catch(() => {});
+      }
+    };
+    const handleFocus = () => silentSync();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') silentSync();
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const interval = setInterval(silentSync, 8000);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(interval);
+    };
+  }, [isAuthenticated, user?.id]);
+
+  useEffect(() => {
     setLikesCounts({});
     setCommentsCounts({});
     setSharesCounts({});
@@ -301,9 +346,20 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     if (!selectedCreatorDetail?.id) return;
     const id = selectedCreatorDetail.id;
     const timer = setInterval(() => {
-      refreshCreatorDetailLive(id);
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        refreshCreatorDetailLive(id);
+      }
     }, 5000);
-    return () => clearInterval(timer);
+    const handleFocus = () => refreshCreatorDetailLive(id);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleFocus);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleFocus);
+      }
+    };
   }, [selectedCreatorDetail?.id]);
 
   useEffect(() => {
@@ -334,10 +390,128 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
     }
   }, [user?.id, user?.email]);
 
+  const isProtectedCreator = (creator?: CreatorProfileItem | null) => {
+    if (!creator) return false;
+    const emailLower = (creator.email || '').trim().toLowerCase();
+    return (
+      creator.id === 'usr_rajkali_owner' ||
+      emailLower === 'rajkalikumar8789@gmail.com' ||
+      creator.id === user?.id ||
+      creator.role === 'admin'
+    );
+  };
+
+  const isTestOrJunkCreator = (creator: CreatorProfileItem) => {
+    if (isProtectedCreator(creator)) return false;
+    const cleanName = (creator.name || '').trim().toLowerCase();
+    const cleanUsername = (creator.username || '').trim().toLowerCase().replace(/^@/, '');
+    const emailLower = (creator.email || '').trim().toLowerCase();
+    const avatar = (creator.avatarUrl || '').toLowerCase();
+    return (
+      /^(test|quality check|video quality check|new user|hhhh|demo user|sample|bot)$/i.test(cleanName) ||
+      /^(test|qualitycheck|videoqualitycheck|newuser|hhhh)$/i.test(cleanUsername) ||
+      avatar.includes('bottts') ||
+      emailLower.endsWith('@example.com') ||
+      emailLower.endsWith('@mastiapp.io') ||
+      emailLower.endsWith('@mastibash.io')
+    );
+  };
+
+  const toggleSelectCreatorId = (creatorId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedCreatorIds((prev) =>
+      prev.includes(creatorId) ? prev.filter((id) => id !== creatorId) : [...prev, creatorId]
+    );
+  };
+
+  const handleSelectAllCreators = () => {
+    const deletableIds = filteredCreators.filter((c) => !isProtectedCreator(c)).map((c) => c.id);
+    if (deletableIds.length > 0 && deletableIds.every((id) => selectedCreatorIds.includes(id))) {
+      setSelectedCreatorIds([]);
+    } else {
+      setSelectedCreatorIds(deletableIds);
+    }
+  };
+
+  const handleSelectTestCreators = () => {
+    const testIds = filteredCreators.filter(isTestOrJunkCreator).map((c) => c.id);
+    if (testIds.length === 0) {
+      showToast('info', 'No Test Users Found', 'Auto-test naam wale accounts nahi mile. Aap checkbox se kisi bhi account ko select karke delete kar sakte hain.');
+      return;
+    }
+    setSelectedCreatorIds(testIds);
+    showToast('info', `${testIds.length} Test Accounts Selected`, 'Delete Selected par click karke hamesha ke liye delete karein.');
+  };
+
+  const handleConfirmDeleteSingleCreator = async () => {
+    if (!deletingCreatorTarget || deletingCreatorsBusy) return;
+    const target = deletingCreatorTarget;
+    setDeletingCreatorsBusy(true);
+    try {
+      const res = await api.deleteUser(target.id);
+      if (res.success) {
+        setCreatorsList((prev) => prev.filter((c) => c.id !== target.id));
+        setSelectedCreatorIds((prev) => prev.filter((id) => id !== target.id));
+        if (selectedCreatorDetail?.id === target.id) {
+          setSelectedCreatorDetail(null);
+        }
+        setDeletingCreatorTarget(null);
+        fetchCreators(true);
+        fetchFolders();
+        onRefresh?.(false, true);
+        showToast('success', 'Permanently Deleted', `${target.name} (${target.id}) hamesha ke liye delete ho gaya.`);
+      } else {
+        showToast('error', 'Delete Failed', res.error || 'Could not delete user');
+      }
+    } catch (err: any) {
+      showToast('error', 'Delete Error', err?.message || 'Could not delete user');
+    } finally {
+      setDeletingCreatorsBusy(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteCreators = async () => {
+    if (selectedCreatorIds.length === 0 || deletingCreatorsBusy) return;
+    const targetIds = [...selectedCreatorIds];
+    setDeletingCreatorsBusy(true);
+    try {
+      const res = await api.bulkDeleteUsers(targetIds);
+      if (res.success) {
+        const removedSet = new Set(res.deletedIds || targetIds);
+        setCreatorsList((prev) => prev.filter((c) => !removedSet.has(c.id)));
+        setSelectedCreatorIds([]);
+        if (selectedCreatorDetail && removedSet.has(selectedCreatorDetail.id)) {
+          setSelectedCreatorDetail(null);
+        }
+        setIsBulkDeletingCreators(false);
+        fetchCreators(true);
+        fetchFolders();
+        onRefresh?.(false, true);
+        showToast(
+          'success',
+          'Permanently Deleted',
+          `${res.deletedCount ?? removedSet.size} accounts hamesha ke liye delete ho gaye.`
+        );
+      } else {
+        showToast('error', 'Bulk Delete Failed', res.error || 'Could not delete selected accounts');
+      }
+    } catch (err: any) {
+      showToast('error', 'Bulk Delete Error', err?.message || 'Could not delete selected accounts');
+    } finally {
+      setDeletingCreatorsBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const anyModalOpen = Boolean(
-      selectedCreatorDetail || deleteConfirmId || isBatchDeleting || editingMedia || inspectedMedia
+      selectedCreatorDetail ||
+      deleteConfirmId ||
+      isBatchDeleting ||
+      editingMedia ||
+      inspectedMedia ||
+      deletingCreatorTarget ||
+      isBulkDeletingCreators
     );
     if (!anyModalOpen) return;
     const prevBodyOverflow = document.body.style.overflow;
@@ -348,7 +522,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
       document.body.style.overflow = prevBodyOverflow;
       document.documentElement.style.overflow = prevHtmlOverflow;
     };
-  }, [selectedCreatorDetail, deleteConfirmId, isBatchDeleting, editingMedia, inspectedMedia]);
+  }, [selectedCreatorDetail, deleteConfirmId, isBatchDeleting, editingMedia, inspectedMedia, deletingCreatorTarget, isBulkDeletingCreators]);
 
   const handleToggleBookmark = async (item: MediaFile, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -370,7 +544,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             [item.id]: res.savesCount
           }));
         }
-        fetchCreators();
+        fetchCreators(true);
         onRefresh?.(false, true);
         showToast('success', res.isBookmarked ? 'Saved to Bookmarks' : 'Removed from Bookmarks', res.isBookmarked ? 'Video saved to your collection.' : 'Video removed.');
       }
@@ -431,7 +605,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               : prev
           );
         }
-        fetchCreators();
+        fetchCreators(true);
         onRefresh?.(false, true);
         showToast(
           'success',
@@ -462,7 +636,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
           ...prev,
           [item.id]: res.data.likesCount
         }));
-        fetchCreators();
+        fetchCreators(true);
         onRefresh?.(false, true);
         showToast('info', res.data.isLiked ? 'Liked' : 'Unliked', res.data.isLiked ? 'Saved to your likes' : 'Like removed');
       }
@@ -913,9 +1087,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                     }`}
                     title={`Click to open full screen ID list & details for ${f.userName || f.name}`}
                   >
-                    {f.userAvatar ? (
+                    {f.userAvatar?.trim() ? (
                       <img
-                        src={f.userAvatar}
+                        src={f.userAvatar.trim()}
                         alt={f.userName || f.name}
                         className="w-4 h-4 rounded-full object-cover border border-white/20"
                         referrerPolicy="no-referrer"
@@ -1019,6 +1193,52 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             </div>
           </div>
 
+          {isAdmin && filteredCreators.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-900/80 border border-slate-800 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleSelectAllCreators}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {filteredCreators.some((c) => !isProtectedCreator(c)) &&
+                  filteredCreators.filter((c) => !isProtectedCreator(c)).every((c) => selectedCreatorIds.includes(c.id)) ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-purple-400" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span>Select All</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSelectTestCreators}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 font-semibold flex items-center gap-1.5 cursor-pointer"
+                  title="Test, Quality Check, New User aur bot accounts ko 1 click me tick karein"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Select Test / Junk</span>
+                </button>
+              </div>
+
+              {selectedCreatorIds.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    {selectedCreatorIds.length} Selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsBulkDeletingCreators(true)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold flex items-center gap-1.5 shadow-md shadow-rose-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Selected ({selectedCreatorIds.length})</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {loadingCreators ? (
             <div className="flex flex-col items-center justify-center p-16 space-y-3">
               <div className="w-8 h-8 border-3 border-purple-500/30 border-t-purple-500 rounded-full animate-spin" />
@@ -1031,7 +1251,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               <p className="text-xs text-slate-500 mt-1">Try another search keyword or sync user accounts.</p>
             </div>
           ) : creatorViewMode === 'compact' ? (
-            /* COMPACT LIST VIEW (Chhota Chhota User ID List with Click-to-Detail) */
+            /* COMPACT LIST VIEW (Chhota Chhota User ID List with Click-to-Detail + Permanent Delete) */
             <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden divide-y divide-slate-800/80">
               <div className="px-4 py-2 bg-slate-950/80 text-[11px] font-bold text-slate-400 flex items-center justify-between uppercase tracking-wider">
                 <div className="flex items-center gap-3">
@@ -1049,18 +1269,36 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                 const monStatus = String(creator.monetization?.monetizationStatus || '').toLowerCase();
                 const isMonetized = creator.monetization?.isEnabled === true || monStatus === 'active' || monStatus === 'approved';
                 const walletBalance = creator.monetization?.walletBalance ?? 0;
+                const canDelete = isAdmin && !isProtectedCreator(creator);
+                const isChecked = selectedCreatorIds.includes(creator.id);
 
                 return (
                   <div
                     key={creator.id}
                     onClick={() => openCreatorDetail(creator)}
-                    className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/50 transition-colors cursor-pointer group select-none"
+                    className={`px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-800/50 transition-colors cursor-pointer group select-none ${
+                      isChecked ? 'bg-rose-950/20' : ''
+                    }`}
                   >
                     {/* User Identity & ID Tag */}
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {creator.avatarUrl ? (
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={(e) => toggleSelectCreatorId(creator.id, e)}
+                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
+                            isChecked
+                              ? 'bg-rose-600 border-rose-500 text-white'
+                              : 'bg-slate-950 border-slate-700 text-transparent hover:border-rose-400'
+                          }`}
+                          title="Select user to delete"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {creator.avatarUrl?.trim() ? (
                         <img
-                          src={creator.avatarUrl}
+                          src={creator.avatarUrl.trim()}
                           alt={creator.name}
                           className="w-8 h-8 rounded-lg object-cover bg-slate-800 border border-purple-500/30 shrink-0"
                           referrerPolicy="no-referrer"
@@ -1072,7 +1310,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-white truncate max-w-[160px]">
+                          <span className="text-xs font-bold text-white truncate max-w-[140px] sm:max-w-[180px]">
                             {creator.name}
                           </span>
                           {creator.isVerified && <UniqueMastiVerifiedBadge className="w-3 h-3" />}
@@ -1083,7 +1321,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
 
                         {/* Monospace User ID Tag */}
                         <div className="flex items-center gap-1 mt-0.5">
-                          <span className="font-mono text-[10px] text-purple-300 bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-800/50 select-all truncate max-w-[160px]">
+                          <span className="font-mono text-[10px] text-purple-300 bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-800/50 select-all truncate max-w-[130px] sm:max-w-[160px]">
                             {creator.id}
                           </span>
                           <button
@@ -1102,8 +1340,8 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       </div>
                     </div>
 
-                    {/* Stats, Wallet & Inspect Button */}
-                    <div className="flex items-center gap-3 sm:gap-6 shrink-0 text-xs">
+                    {/* Stats, Wallet, Inspect & Permanent Delete Button */}
+                    <div className="flex items-center gap-2 sm:gap-4 shrink-0 text-xs">
                       {/* Uploads Count */}
                       <span className="text-[11px] font-mono text-slate-300 bg-slate-950 px-2 py-0.5 rounded border border-slate-800 hidden sm:flex items-center gap-1">
                         <Film className="w-3 h-3 text-indigo-400" />
@@ -1132,6 +1370,20 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       >
                         <span>Inspect Profile</span>
                       </button>
+
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeletingCreatorTarget(creator);
+                          }}
+                          className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-800/60 transition-colors cursor-pointer"
+                          title={`Delete ${creator.name} permanently`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1142,20 +1394,38 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               {filteredCreators.map((creator) => {
                 const isFollowed = followingUserIds.has(creator.id) || (creator.email && followingUserIds.has(creator.email));
                 const creatorMediaCount = creator.postsCount ?? creator.mediaCount ?? media.filter(m => m.userId === creator.id || (creator.email && m.userEmail === creator.email)).length ?? 0;
+                const canDelete = isAdmin && !isProtectedCreator(creator);
+                const isChecked = selectedCreatorIds.includes(creator.id);
 
                 return (
                   <div
                     key={creator.id}
                     onClick={() => openCreatorDetail(creator)}
-                    className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-purple-500/50 transition-all duration-200 hover:shadow-xl hover:shadow-purple-950/20 cursor-pointer flex flex-col justify-between space-y-4 group"
+                    className={`p-5 rounded-2xl bg-slate-900/90 border transition-all duration-200 hover:shadow-xl hover:shadow-purple-950/20 cursor-pointer flex flex-col justify-between space-y-4 group ${
+                      isChecked ? 'border-rose-500/70 bg-rose-950/10' : 'border-slate-800 hover:border-purple-500/50'
+                    }`}
                   >
                     <div>
                       {/* Top Row: Avatar & Badges */}
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          {creator.avatarUrl ? (
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => toggleSelectCreatorId(creator.id, e)}
+                              className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition-all cursor-pointer ${
+                                isChecked
+                                  ? 'bg-rose-600 border-rose-500 text-white'
+                                  : 'bg-slate-950 border-slate-700 text-transparent hover:border-rose-400'
+                              }`}
+                              title="Select user to delete"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {creator.avatarUrl?.trim() ? (
                             <img
-                              src={creator.avatarUrl}
+                              src={creator.avatarUrl.trim()}
                               alt={creator.name}
                               className="w-14 h-14 rounded-2xl border-2 border-purple-500/40 object-cover bg-slate-800 group-hover:scale-105 transition-transform"
                               referrerPolicy="no-referrer"
@@ -1179,28 +1449,44 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                           </div>
                         </div>
 
-                        {/* Follow Button */}
-                        <button
-                          type="button"
-                          onClick={(e) => handleToggleFollowCreator(creator.id, creator.name, e, creator.email)}
-                          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1 shadow-md ${
-                            isFollowed
-                              ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
-                              : 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white'
-                          }`}
-                        >
-                          {isFollowed ? (
-                            <>
-                              <UserCheck className="w-3 h-3" />
-                              <span>Following</span>
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="w-3 h-3" />
-                              <span>+ Follow</span>
-                            </>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Follow Button */}
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleFollowCreator(creator.id, creator.name, e, creator.email)}
+                            className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1 shadow-md ${
+                              isFollowed
+                                ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                                : 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white'
+                            }`}
+                          >
+                            {isFollowed ? (
+                              <>
+                                <UserCheck className="w-3 h-3" />
+                                <span>Following</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3 h-3" />
+                                <span>+ Follow</span>
+                              </>
+                            )}
+                          </button>
+
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeletingCreatorTarget(creator);
+                              }}
+                              className="p-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-800/60 transition-colors cursor-pointer"
+                              title={`Delete ${creator.name} permanently`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           )}
-                        </button>
+                        </div>
                       </div>
 
                       {/* Bio */}
@@ -1352,56 +1638,74 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
               >
                 {/* Media Thumbnail Container */}
                 <div className="relative aspect-video w-full bg-slate-950 flex items-center justify-center overflow-hidden">
-                  {isAudio ? (
-                    item.posterUrl ? (
-                      <div className="relative w-full h-full">
-                        <img
-                          src={resolveMediaUrl(item.posterUrl)}
-                          alt={item.originalName}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <div className="absolute inset-0 bg-slate-950/40 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
-                          <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center text-white shadow-lg shadow-amber-500/30 group-hover:scale-110 transition-transform">
-                            <Play className="w-5 h-5 ml-0.5 fill-current" />
+                  {(() => {
+                    const cardPosterSrc = resolveMediaUrl(item.posterUrl).trim();
+                    const cardFileSrc = resolveMediaUrl(item.fileUrl).trim();
+                    if (isAudio) {
+                      return cardPosterSrc ? (
+                        <div className="relative w-full h-full">
+                          <img
+                            src={cardPosterSrc}
+                            alt={item.originalName}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                          <div className="absolute inset-0 bg-slate-950/40 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
+                            <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center text-white shadow-lg shadow-amber-500/30 group-hover:scale-110 transition-transform">
+                              <Play className="w-5 h-5 ml-0.5 fill-current" />
+                            </div>
+                          </div>
+                          <div className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/90 text-amber-300 text-[9px] font-bold border border-amber-500/30 flex items-center gap-1">
+                            <Music className="w-3 h-3 text-amber-400" />
+                            <span>Official Poster</span>
                           </div>
                         </div>
-                        <div className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-slate-950/90 text-amber-300 text-[9px] font-bold border border-amber-500/30 flex items-center gap-1">
-                          <Music className="w-3 h-3 text-amber-400" />
-                          <span>Official Poster</span>
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-tr from-slate-950 via-slate-900 to-slate-800 flex flex-col items-center justify-center relative p-4">
+                          <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center text-white shadow-lg shadow-amber-500/20 group-hover:scale-110 transition-transform">
+                            <Play className="w-6 h-6 ml-0.5 fill-current" />
+                          </div>
+                          <div className="absolute bottom-3 left-4 right-4 flex items-center justify-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
+                            <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+                            <span className="text-[10px] font-mono text-amber-300">Audio Track</span>
+                          </div>
                         </div>
-                      </div>
-                    ) : (
-                      <div className="w-full h-full bg-gradient-to-tr from-slate-950 via-slate-900 to-slate-800 flex flex-col items-center justify-center relative p-4">
-                        <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center text-white shadow-lg shadow-amber-500/20 group-hover:scale-110 transition-transform">
-                          <Play className="w-6 h-6 ml-0.5 fill-current" />
-                        </div>
-                        <div className="absolute bottom-3 left-4 right-4 flex items-center justify-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
-                          <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-                          <span className="text-[10px] font-mono text-amber-300">Audio Track</span>
-                        </div>
-                      </div>
-                    )
-                  ) : isVideo ? (
-                    <>
-                      <video
-                        src={resolveMediaUrl(item.fileUrl)}
-                        preload="metadata"
+                      );
+                    }
+                    if (isVideo) {
+                      return (
+                        <>
+                          {cardFileSrc ? (
+                            <video
+                              src={cardFileSrc}
+                              preload="metadata"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-slate-900 flex items-center justify-center text-slate-600">
+                              <Film className="w-6 h-6" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-slate-950/30 group-hover:bg-slate-950/10 transition-colors flex items-center justify-center">
+                            <div className="w-11 h-11 rounded-full bg-indigo-600/90 text-white flex items-center justify-center shadow-lg transform group-hover:scale-110 transition-transform">
+                              <Play className="w-5 h-5 ml-0.5 fill-current" />
+                            </div>
+                          </div>
+                        </>
+                      );
+                    }
+                    return cardFileSrc ? (
+                      <img
+                        src={cardFileSrc}
+                        alt={item.originalName}
+                        loading="lazy"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
-                      <div className="absolute inset-0 bg-slate-950/30 group-hover:bg-slate-950/10 transition-colors flex items-center justify-center">
-                        <div className="w-11 h-11 rounded-full bg-indigo-600/90 text-white flex items-center justify-center shadow-lg transform group-hover:scale-110 transition-transform">
-                          <Play className="w-5 h-5 ml-0.5 fill-current" />
-                        </div>
+                    ) : (
+                      <div className="w-full h-full bg-slate-900 flex items-center justify-center text-slate-600 text-xs">
+                        No Preview
                       </div>
-                    </>
-                  ) : (
-                    <img
-                      src={resolveMediaUrl(item.fileUrl)}
-                      alt={item.originalName}
-                      loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                  )}
+                    );
+                  })()}
 
                   {/* Top Badges */}
                   <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
@@ -1527,9 +1831,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="relative shrink-0">
-                          {(creatorMatch?.avatarUrl || item.userAvatar) ? (
+                          {(creatorMatch?.avatarUrl?.trim() || item.userAvatar?.trim()) ? (
                             <img
-                              src={creatorMatch?.avatarUrl || item.userAvatar}
+                              src={creatorMatch?.avatarUrl?.trim() || item.userAvatar?.trim()}
                               alt="Creator DP"
                               className="w-9 h-9 rounded-full object-cover border-2 border-purple-500/60 shadow-md bg-slate-800 group-hover/creator:scale-105 transition-transform"
                               referrerPolicy="no-referrer"
@@ -1828,24 +2132,32 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       <td className="p-3.5">
                         <div className="flex items-center gap-3">
                           <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center relative">
-                            {isAudio ? (
-                              item.posterUrl ? (
-                                <>
-                                  <img src={resolveMediaUrl(item.posterUrl)} alt={item.originalName} className="w-full h-full object-cover" />
-                                  <div className="absolute inset-0 bg-slate-950/30 flex items-center justify-center">
-                                    <Music className="w-3.5 h-3.5 text-amber-300 drop-shadow" />
+                            {(() => {
+                              const rowPosterSrc = resolveMediaUrl(item.posterUrl).trim();
+                              const rowFileSrc = resolveMediaUrl(item.fileUrl).trim();
+                              if (isAudio) {
+                                return rowPosterSrc ? (
+                                  <>
+                                    <img src={rowPosterSrc} alt={item.originalName} className="w-full h-full object-cover" />
+                                    <div className="absolute inset-0 bg-slate-950/30 flex items-center justify-center">
+                                      <Music className="w-3.5 h-3.5 text-amber-300 drop-shadow" />
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="w-full h-full bg-gradient-to-tr from-amber-600/20 to-rose-600/20 flex items-center justify-center text-amber-400">
+                                    <Music className="w-4 h-4" />
                                   </div>
-                                </>
+                                );
+                              }
+                              if (isVideo) {
+                                return <Film className="w-4 h-4 text-indigo-400" />;
+                              }
+                              return rowFileSrc ? (
+                                <img src={rowFileSrc} alt={item.originalName} className="w-full h-full object-cover" />
                               ) : (
-                                <div className="w-full h-full bg-gradient-to-tr from-amber-600/20 to-rose-600/20 flex items-center justify-center text-amber-400">
-                                  <Music className="w-4 h-4" />
-                                </div>
-                              )
-                            ) : isVideo ? (
-                              <Film className="w-4 h-4 text-indigo-400" />
-                            ) : (
-                              <img src={resolveMediaUrl(item.fileUrl)} alt={item.originalName} className="w-full h-full object-cover" />
-                            )}
+                                <Film className="w-4 h-4 text-slate-600" />
+                              );
+                            })()}
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
@@ -2217,9 +2529,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                       e.target.value = ''; // Reset input
                     }}
                   />
-                  {selectedCreatorDetail.avatarUrl ? (
+                  {selectedCreatorDetail.avatarUrl?.trim() ? (
                     <img
-                      src={selectedCreatorDetail.avatarUrl}
+                      src={selectedCreatorDetail.avatarUrl.trim()}
                       alt={selectedCreatorDetail.name}
                       className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-purple-500/60 object-cover bg-slate-800"
                       referrerPolicy="no-referrer"
@@ -2425,7 +2737,7 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             })()}
 
             {/* Action Bar */}
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
@@ -2438,25 +2750,38 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                 View Uploaded Videos
               </button>
 
-              {(() => {
-                const isFollowedDetail =
-                  followingUserIds.has(selectedCreatorDetail.id) ||
-                  (selectedCreatorDetail.email ? followingUserIds.has(selectedCreatorDetail.email) : false);
-                return (
+              <div className="flex items-center gap-2">
+                {isAdmin && !isProtectedCreator(selectedCreatorDetail) && (
                   <button
                     type="button"
-                    onClick={() => handleToggleFollowCreator(selectedCreatorDetail.id, selectedCreatorDetail.name, undefined, selectedCreatorDetail.email)}
-                    className={`px-5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                      isFollowedDetail
-                        ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
-                        : 'bg-gradient-to-r from-purple-600 to-pink-600 text-white'
-                    }`}
+                    onClick={() => setDeletingCreatorTarget(selectedCreatorDetail)}
+                    className="px-4 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-700/60 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
                   >
-                    {isFollowedDetail ? <UserCheck className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-                    <span>{isFollowedDetail ? 'Following' : 'Follow Creator'}</span>
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete Permanently</span>
                   </button>
-                );
-              })()}
+                )}
+
+                {(() => {
+                  const isFollowedDetail =
+                    followingUserIds.has(selectedCreatorDetail.id) ||
+                    (selectedCreatorDetail.email ? followingUserIds.has(selectedCreatorDetail.email) : false);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFollowCreator(selectedCreatorDetail.id, selectedCreatorDetail.name, undefined, selectedCreatorDetail.email)}
+                      className={`px-5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                        isFollowedDetail
+                          ? 'bg-slate-800 text-emerald-400 border border-emerald-500/40'
+                          : 'bg-gradient-to-r from-purple-600 to-pink-600 text-white'
+                      }`}
+                    >
+                      {isFollowedDetail ? <UserCheck className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                      <span>{isFollowedDetail ? 'Following' : 'Follow Creator'}</span>
+                    </button>
+                  );
+                })()}
+              </div>
             </div>
             </div>
           </div>
@@ -2533,9 +2858,9 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
                     placeholder="https://images.unsplash.com/... or dicebear avatar"
                     className="w-full px-3.5 py-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-100 focus:border-purple-500 focus:outline-none text-[11px]"
                   />
-                  {editUserAvatar && (
+                  {editUserAvatar?.trim() && (
                     <img
-                      src={editUserAvatar}
+                      src={editUserAvatar.trim()}
                       alt="Preview"
                       className="w-8 h-8 rounded-full object-cover border border-purple-500/60 shrink-0"
                       onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -2723,6 +3048,73 @@ export const MediaLibrary: React.FC<MediaLibraryProps> = ({
             onRefresh();
           }}
         />
+      )}
+      {/* Single Creator Permanent Delete Modal */}
+      {deletingCreatorTarget && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              <span>Hamesha Ke Liye Delete Karein?</span>
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Kya aap <strong className="text-white">{deletingCreatorTarget.name}</strong> (<span className="font-mono text-purple-300">{deletingCreatorTarget.id}</span>) ko permanently delete karna chahte hain? Inka account, uploaded media, followers, aur sara data hamesha ke liye delete ho jayega.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingCreatorsBusy}
+                onClick={() => setDeletingCreatorTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingCreatorsBusy}
+                onClick={handleConfirmDeleteSingleCreator}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer"
+              >
+                {deletingCreatorsBusy ? 'Deleting...' : 'Delete Forever'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Bulk Creators Permanent Delete Modal */}
+      {isBulkDeletingCreators && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              <span>{selectedCreatorIds.length} Accounts Delete Karein?</span>
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Selected <strong className="text-white">{selectedCreatorIds.length}</strong> accounts aur unka sara media/social data hamesha ke liye delete ho jayega aur dubara nahi dikhega.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingCreatorsBusy}
+                onClick={() => setIsBulkDeletingCreators(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingCreatorsBusy}
+                onClick={handleConfirmBulkDeleteCreators}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer"
+              >
+                {deletingCreatorsBusy ? 'Deleting...' : `Delete ${selectedCreatorIds.length} Forever`}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

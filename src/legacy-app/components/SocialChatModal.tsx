@@ -161,16 +161,41 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen) {
-      loadCreatorsAndFollowData();
-      loadChatThreads();
-      loadNotifications();
-      loadMonetizationData();
-      loadSupportTickets();
-      if (defaultRecipientId) {
-        setSelectedRecipientId(defaultRecipientId);
-      }
+    if (!isOpen) return;
+    loadCreatorsAndFollowData();
+    loadChatThreads();
+    loadNotifications();
+    loadMonetizationData();
+    loadSupportTickets();
+    if (defaultRecipientId) {
+      setSelectedRecipientId(defaultRecipientId);
     }
+
+    const silentPoll = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      loadCreatorsAndFollowData(true);
+      loadNotifications(true);
+    };
+    const handleFocus = () => silentPoll();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') silentPoll();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    const timer = setInterval(silentPoll, 8000);
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, [isOpen, user?.id, defaultRecipientId]);
 
   const loadSupportTickets = async () => {
@@ -256,9 +281,9 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
     }
   }, [selectedRecipientId, user?.id]);
 
-  const loadNotifications = async () => {
+  const loadNotifications = async (silent = false) => {
     const targetUserId = user?.id || 'usr_guest';
-    setLoadingNotifs(true);
+    if (!silent) setLoadingNotifs(true);
     try {
       const res = await api.getNotifications(targetUserId);
       if (res.success && Array.isArray(res.data)) {
@@ -268,7 +293,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
     } catch (err: any) {
       console.warn('Failed to load notifications:', err?.message);
     } finally {
-      setLoadingNotifs(false);
+      if (!silent) setLoadingNotifs(false);
     }
   };
 
@@ -346,8 +371,8 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
     }
   };
 
-  const loadCreatorsAndFollowData = async () => {
-    setLoadingFollowers(true);
+  const loadCreatorsAndFollowData = async (silent = false) => {
+    if (!silent) setLoadingFollowers(true);
     try {
       const [creatorsRes, statsRes] = await Promise.all([
         api.getCreators(),
@@ -372,7 +397,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
     } catch (err: any) {
       console.warn('Failed to load creators & follow data:', err?.message);
     } finally {
-      setLoadingFollowers(false);
+      if (!silent) setLoadingFollowers(false);
     }
   };
 
@@ -619,15 +644,15 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                       >
                         <div className="flex items-center gap-3">
                           <div className="w-10 h-10 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-white font-bold text-xs shadow-md shrink-0 overflow-hidden">
-                            {u.avatarUrl ? (
+                            {u.avatarUrl?.trim() ? (
                               <img 
-                                src={u.avatarUrl} 
+                                src={u.avatarUrl.trim()} 
                                 alt={u.name} 
                                 className="w-full h-full object-cover" 
                                 onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }} 
                               />
                             ) : null}
-                            <span className={u.avatarUrl ? 'hidden' : 'block'}>
+                            <span className={u.avatarUrl?.trim() ? 'hidden' : 'block'}>
                               {initials}
                             </span>
                           </div>
@@ -812,15 +837,15 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                         className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
                       >
                         <div className="w-9 h-9 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-white font-bold text-xs shrink-0 overflow-hidden shadow-sm">
-                          {t.contactAvatar ? (
+                          {t.contactAvatar?.trim() ? (
                             <img 
-                              src={t.contactAvatar} 
+                              src={t.contactAvatar.trim()} 
                               alt={t.contactName} 
                               className="w-full h-full object-cover" 
                               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }} 
                             />
                           ) : null}
-                          <span className={t.contactAvatar ? 'hidden' : 'block'}>
+                          <span className={t.contactAvatar?.trim() ? 'hidden' : 'block'}>
                             {initials}
                           </span>
                         </div>
