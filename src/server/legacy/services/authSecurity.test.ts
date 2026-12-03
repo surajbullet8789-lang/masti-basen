@@ -2,7 +2,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import jwt from '../shims/jsonwebtoken';
 import app from '../app';
 import { db } from '../db';
-import { JWT_SECRET } from '../middleware/auth';
+import { getJwtSecret } from '../middleware/auth';
 import * as firebaseVerify from './firebaseVerify';
 import { createRes } from '../shims/express';
 
@@ -172,7 +172,7 @@ async function callApp(method: string, path: string, headers: Record<string, str
 }
 
 function signUserToken(user: { id: string; email: string; role: string }) {
-  return jwt.sign(user, JWT_SECRET, { expiresIn: '1h' });
+  return jwt.sign(user, getJwtSecret(), { expiresIn: '1h' });
 }
 
 afterEach(() => {
