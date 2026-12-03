@@ -7,8 +7,15 @@ bcrypt.setRandomFallback((n: number) => {
   catch { return Array.from({ length: n }, () => Math.floor(Math.random() * 256)); }
 });
 import { v4 as uuidv4 } from 'uuid';
-import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
+import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig, WatchEvent } from '@/legacy-app/types';
 import { buildQualityOptions } from './services/videoQuality';
+import {
+  buildUserInterestProfile,
+  rankVideoFeed,
+  summarizeUserInterests,
+  FeedMode,
+  WatchTelemetryInput
+} from './services/recommendation';
 
 const DATA_DIR = path.resolve('/', 'data');
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -34,6 +41,7 @@ interface DatabaseSchema {
   chats: ChatMessage[];
   notifications: Notification[];
   search_history: SearchHistoryItem[];
+  watch_history: WatchEvent[];
   reports: ReportItem[];
   support_tickets: SupportTicket[];
   payouts: PayoutTransaction[];
@@ -54,6 +62,7 @@ class Database {
     chats: [],
     notifications: [],
     search_history: [],
+    watch_history: [],
     reports: [],
     support_tickets: [],
     payouts: [],
@@ -132,6 +141,7 @@ class Database {
           chats: Array.isArray(parsed.chats) ? parsed.chats : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           search_history: Array.isArray(parsed.search_history) ? parsed.search_history : [],
+          watch_history: Array.isArray(parsed.watch_history) ? parsed.watch_history : [],
           reports: Array.isArray(parsed.reports) ? parsed.reports : [],
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
@@ -164,6 +174,7 @@ class Database {
           chats: Array.isArray(parsed.chats) ? parsed.chats : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           search_history: Array.isArray(parsed.search_history) ? parsed.search_history : [],
+          watch_history: Array.isArray(parsed.watch_history) ? parsed.watch_history : [],
           reports: Array.isArray(parsed.reports) ? parsed.reports : [],
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
@@ -263,6 +274,7 @@ class Database {
     this.data.likes = [];
     this.data.saves = [];
     this.data.follows = [];
+    this.data.watch_history = [];
 
     this.persist();
     this.isLoaded = true;
@@ -380,6 +392,7 @@ class Database {
     const prevSharesLen = (this.data.shares || []).length;
     const prevSavesLen = (this.data.saves || []).length;
     const prevFollowsLen = this.data.follows.length;
+    const prevWatchLen = (this.data.watch_history || []).length;
 
     // Clean ONLY seeded sample artifacts or items explicitly linked to removed fake demo accounts/media
     this.data.payouts = (this.data.payouts || []).filter(p =>
@@ -396,6 +409,7 @@ class Database {
     this.data.shares = (this.data.shares || []).filter(s => !removedFakeUserIds.has(s.userId) && validMediaIds.has(s.mediaId));
     this.data.saves = (this.data.saves || []).filter(s => !removedFakeUserIds.has(s.userId) && validMediaIds.has(s.mediaId));
     this.data.follows = this.data.follows.filter(f => !removedFakeUserIds.has(f.followerId) && !removedFakeUserIds.has(f.followingId));
+    this.data.watch_history = (this.data.watch_history || []).filter(w => !removedFakeUserIds.has(w.userId) && validMediaIds.has(w.mediaId));
 
     if (
       this.data.payouts.length !== prevPayoutsLen ||
@@ -405,7 +419,8 @@ class Database {
       this.data.comments.length !== prevCommentsLen ||
       this.data.shares.length !== prevSharesLen ||
       this.data.saves.length !== prevSavesLen ||
-      this.data.follows.length !== prevFollowsLen
+      this.data.follows.length !== prevFollowsLen ||
+      this.data.watch_history.length !== prevWatchLen
     ) {
       changed = true;
     }
@@ -681,6 +696,9 @@ class Database {
         if (aliasSet.has(String(ch.senderId || '').toLowerCase())) ch.senderId = emailUser.id;
         if (aliasSet.has(String(ch.receiverId || '').toLowerCase())) ch.receiverId = emailUser.id;
       }
+      for (const w of (this.data.watch_history || [])) {
+        if (aliasSet.has(String(w.userId || '').toLowerCase())) w.userId = emailUser.id;
+      }
       this.data.users = this.data.users.filter(u => u.id !== idUser.id);
       this.persist();
       return this.ensureAppUser({ ...params, userId: emailUser.id, email: cleanEmail });
@@ -837,6 +855,9 @@ class Database {
         }
         for (const t of (this.data.support_tickets || [])) {
           if (t.userId === oldId) t.userId = nextId;
+        }
+        for (const w of (this.data.watch_history || [])) {
+          if (w.userId === oldId) w.userId = nextId;
         }
       }
     }
@@ -2106,24 +2127,159 @@ class Database {
   }
 
   // ---------------- Monetization & Creator Revenue Engine ---------------- //
-  recordMediaView(mediaId: string, viewerId?: string): { viewsCount: number; earningsEarned: number } {
+  private appendWatchTelemetryEvent(
+    media: MediaFile,
+    viewerId?: string,
+    telemetry?: WatchTelemetryInput,
+    isInitialViewPing: boolean = false
+  ): WatchEvent | null {
+    const rawViewer = viewerId && viewerId !== 'usr_anonymous' && viewerId !== 'anonymous'
+      ? String(viewerId).trim()
+      : '';
+    if (!rawViewer) return null;
+
+    const viewerUser = this.findUserByIdentifier(rawViewer);
+    const canonicalViewerId = viewerUser?.id || rawViewer;
+    const viewerAliases = this.getUserAliasIds(viewerUser, rawViewer);
+
+    if (!Array.isArray(this.data.watch_history)) {
+      this.data.watch_history = [];
+    }
+
+    const durationSec = Math.max(
+      1,
+      Number(telemetry?.durationSec ?? media.duration ?? 15) || 15
+    );
+    const hasExplicitWatchTime =
+      telemetry?.watchTimeSec !== undefined &&
+      telemetry?.watchTimeSec !== null &&
+      Number.isFinite(Number(telemetry.watchTimeSec));
+    const watchTimeSec = hasExplicitWatchTime ? Math.max(0, Number(telemetry?.watchTimeSec)) : 0;
+
+    let completionRate = 0;
+    if (telemetry?.completionRate !== undefined && Number.isFinite(Number(telemetry.completionRate))) {
+      completionRate = Math.max(0, Math.min(1, Number(telemetry.completionRate)));
+    } else if (hasExplicitWatchTime && watchTimeSec > 0) {
+      completionRate = Math.max(0, Math.min(1, watchTimeSec / durationSec));
+    } else if (isInitialViewPing) {
+      // Initial view ping without duration yet: give gentle baseline signal until full watch/skip arrives
+      completionRate = 0.35;
+    }
+
+    const skipped =
+      telemetry?.skipped !== undefined
+        ? Boolean(telemetry.skipped)
+        : (hasExplicitWatchTime && watchTimeSec < 2 && completionRate < 0.15 && !telemetry?.replayed);
+
+    const loopCount = Math.max(
+      telemetry?.replayed ? 2 : (skipped ? 0 : 1),
+      Number(telemetry?.loopCount ?? 0) || 0
+    );
+    const replayed = Boolean(telemetry?.replayed) || loopCount > 1;
+
+    // If a baseline initial view ping for this user+media happened within the last 10 minutes
+    // and now detailed watch/skip telemetry arrives, refine that event instead of duplicating it.
+    if (!isInitialViewPing || hasExplicitWatchTime || telemetry?.skipped !== undefined) {
+      const nowMs = Date.now();
+      for (let i = 0; i < Math.min(this.data.watch_history.length, 40); i++) {
+        const recent = this.data.watch_history[i];
+        if (
+          recent.mediaId === media.id &&
+          viewerAliases.has(String(recent.userId || '').toLowerCase()) &&
+          nowMs - new Date(recent.createdAt).getTime() < 10 * 60 * 1000 &&
+          recent.watchTimeSec === 0
+        ) {
+          recent.watchTimeSec = watchTimeSec;
+          recent.durationSec = durationSec;
+          recent.completionRate = Number(completionRate.toFixed(3));
+          recent.replayed = replayed;
+          recent.loopCount = loopCount;
+          recent.skipped = skipped;
+          recent.createdAt = new Date().toISOString();
+          return recent;
+        }
+      }
+    }
+
+    const event: WatchEvent = {
+      id: 'we_' + uuidv4().slice(0, 10),
+      mediaId: media.id,
+      userId: canonicalViewerId,
+      watchTimeSec,
+      durationSec,
+      completionRate: Number(completionRate.toFixed(3)),
+      replayed,
+      loopCount,
+      skipped,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.data.watch_history.unshift(event);
+    if (this.data.watch_history.length > 5000) {
+      this.data.watch_history = this.data.watch_history.slice(0, 5000);
+    }
+    return event;
+  }
+
+  recordWatchTelemetry(
+    mediaId: string,
+    viewerId?: string,
+    telemetry?: WatchTelemetryInput
+  ): { success: boolean; mediaId: string; completionRate: number; skipped: boolean; watchEvent?: WatchEvent } {
+    const media = this.getMediaById(mediaId);
+    if (!media) {
+      return { success: false, mediaId, completionRate: 0, skipped: false };
+    }
+    const event = this.appendWatchTelemetryEvent(media, viewerId, telemetry, false);
+    if (event) {
+      this.persist();
+      return {
+        success: true,
+        mediaId,
+        completionRate: event.completionRate,
+        skipped: Boolean(event.skipped),
+        watchEvent: event,
+      };
+    }
+    return {
+      success: true,
+      mediaId,
+      completionRate: Math.max(0, Math.min(1, Number(telemetry?.completionRate ?? 0))),
+      skipped: Boolean(telemetry?.skipped),
+    };
+  }
+
+  recordMediaView(
+    mediaId: string,
+    viewerId?: string,
+    telemetry?: WatchTelemetryInput
+  ): { viewsCount: number; earningsEarned: number } {
     const media = this.getMediaById(mediaId);
     if (!media) return { viewsCount: 0, earningsEarned: 0 };
 
-    media.viewsCount = (media.viewsCount || 0) + 1;
+    const isPureEarlySkip =
+      telemetry?.skipped === true &&
+      telemetry?.watchTimeSec !== undefined &&
+      Number(telemetry.watchTimeSec) < 1.5;
 
-    // Check if media creator's monetization is active
-    let isOwnerMonetized = false;
-    if (media.userId || (media as any).userEmail) {
-      const ownerMonetization = this.getMonetizationData(media.userId || (media as any).userEmail);
-      isOwnerMonetized = ownerMonetization.isEnabled && ownerMonetization.monetizationStatus === 'active';
+    let earningsEarned = 0;
+    if (!isPureEarlySkip) {
+      media.viewsCount = (media.viewsCount || 0) + 1;
+
+      // Check if media creator's monetization is active
+      let isOwnerMonetized = false;
+      if (media.userId || (media as any).userEmail) {
+        const ownerMonetization = this.getMonetizationData(media.userId || (media as any).userEmail);
+        isOwnerMonetized = ownerMonetization.isEnabled && ownerMonetization.monetizationStatus === 'active';
+      }
+
+      // Base RPM: ₹35 per 1,000 views = ₹0.035 per view ONLY if monetization is active!
+      earningsEarned = isOwnerMonetized ? 0.035 : 0;
     }
 
-    // Base RPM: ₹35 per 1,000 views = ₹0.035 per view ONLY if monetization is active!
-    const earningsEarned = isOwnerMonetized ? 0.035 : 0;
-
+    this.appendWatchTelemetryEvent(media, viewerId, telemetry, true);
     this.persist();
-    return { viewsCount: media.viewsCount, earningsEarned };
+    return { viewsCount: media.viewsCount || 0, earningsEarned };
   }
 
   getMonetizationData(userIdOrEmail: string): MonetizationData {
@@ -3477,59 +3633,204 @@ class Database {
     return { count: this.liveViewers.get(videoId)!, videoId };
   }
 
-  // ---------------- VIDEO FEED WITH DYNAMIC LIVE PROFILE & SOCIAL DATA ---------------- //
-  getVideoFeed(currentUserId?: string, limit: number = 0, page: number = 1, baseUrl: string = ''): VideoFeedItem[] {
-    const videos = this.data.media_files
-      .filter(m => m.mediaType === 'video' && m.visibility !== 'private')
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  // ---------------- TIKTOK-STYLE PERSONALIZED & ZERO-FOLLOWER FAIR VIDEO FEED ---------------- //
+  getUserInterestSummary(identifier: string) {
+    const viewerUser = identifier ? this.findUserByIdentifier(identifier) : undefined;
+    const viewerAliases = identifier ? this.getUserAliasIds(viewerUser, identifier) : new Set<string>();
+    const mediaById = new Map<string, MediaFile>(this.data.media_files.map(m => [m.id, m]));
 
-    // If limit <= 0, return all videos (unlimited)
-    const paginated = limit > 0
-      ? videos.slice((Math.max(1, page) - 1) * limit, (Math.max(1, page) - 1) * limit + limit)
-      : videos;
+    const profile = buildUserInterestProfile({
+      viewerAliases,
+      resolveCanonicalUserId: (id?: string) => this.resolveCanonicalUserId(id || ''),
+      mediaById,
+      allMedia: this.data.media_files,
+      watchHistory: this.data.watch_history || [],
+      likes: this.data.likes || [],
+      comments: this.data.comments || [],
+      saves: this.data.saves || [],
+      shares: this.data.shares || [],
+      follows: this.data.follows || [],
+      searchHistory: this.data.search_history || [],
+    });
+
+    return summarizeUserInterests(profile, 15);
+  }
+
+  getVideoFeed(
+    currentUserId?: string,
+    limit: number = 0,
+    page: number = 1,
+    baseUrl: string = '',
+    mode: FeedMode = 'for_you'
+  ): VideoFeedItem[] {
+    const publicVideos = this.data.media_files.filter(
+      m => m.mediaType === 'video' && m.visibility !== 'private'
+    );
 
     const viewerUser = currentUserId ? this.findUserByIdentifier(currentUserId) : undefined;
     const viewerAliasSet = currentUserId ? this.getUserAliasIds(viewerUser, currentUserId) : new Set<string>();
 
-    return paginated.map(video => {
-      // Resolve latest user profile dynamically from users table (Single Source of Truth)
+    const mediaById = new Map<string, MediaFile>(this.data.media_files.map(m => [m.id, m]));
+
+    // Aggregate per-media engagement metrics once for fast scoring & response hydration
+    const likesCountMap = new Map<string, number>();
+    const viewerLikedIds = new Set<string>();
+    for (const l of this.data.likes || []) {
+      likesCountMap.set(l.mediaId, (likesCountMap.get(l.mediaId) || 0) + 1);
+      if (currentUserId && viewerAliasSet.has(String(l.userId || '').toLowerCase())) {
+        viewerLikedIds.add(l.mediaId);
+      }
+    }
+
+    const commentsCountMap = new Map<string, number>();
+    for (const c of this.data.comments || []) {
+      commentsCountMap.set(c.mediaId, (commentsCountMap.get(c.mediaId) || 0) + 1);
+    }
+
+    const sharesCountMap = new Map<string, number>();
+    for (const s of this.data.shares || []) {
+      sharesCountMap.set(s.mediaId, (sharesCountMap.get(s.mediaId) || 0) + 1);
+    }
+
+    const savesCountMap = new Map<string, number>();
+    const viewerSavedIds = new Set<string>();
+    for (const s of this.data.saves || []) {
+      savesCountMap.set(s.mediaId, (savesCountMap.get(s.mediaId) || 0) + 1);
+      if (currentUserId && viewerAliasSet.has(String(s.userId || '').toLowerCase())) {
+        viewerSavedIds.add(s.mediaId);
+      }
+    }
+
+    const watchHistoryByMedia = new Map<string, { completions: number; avgCompletion: number }>();
+    const watchAcc = new Map<string, { completions: number; sum: number; count: number }>();
+    for (const w of this.data.watch_history || []) {
+      const prev = watchAcc.get(w.mediaId) || { completions: 0, sum: 0, count: 0 };
+      const cr = Math.max(0, Math.min(1, Number(w.completionRate ?? 0)));
+      prev.count += 1;
+      prev.sum += cr;
+      if (cr >= 0.75 || w.replayed) prev.completions += 1;
+      watchAcc.set(w.mediaId, prev);
+    }
+    for (const [mediaId, acc] of watchAcc.entries()) {
+      watchHistoryByMedia.set(mediaId, {
+        completions: acc.completions,
+        avgCompletion: acc.count > 0 ? acc.sum / acc.count : 0,
+      });
+    }
+
+    const creatorMetaCache = new Map<
+      string,
+      {
+        creator: User | undefined;
+        creatorAliasSet: Set<string>;
+        creatorName: string;
+        creatorUsername: string;
+        creatorAvatar: string;
+        followersCount: number;
+        followingCount: number;
+        isFollowing: boolean;
+      }
+    >();
+
+    const getCreatorMeta = (video: MediaFile) => {
+      const cacheKey = String(video.userId || video.userEmail || video.id).toLowerCase();
+      const cached = creatorMetaCache.get(cacheKey);
+      if (cached) return cached;
+
       const creator = this.findUserByIdentifier(video.userId) || this.findUserByEmail(video.userEmail || '');
       const creatorAliasSet = this.getUserAliasIds(creator, video.userId);
       const creatorName = creator?.name || video.userName || 'Masti Creator';
-      const creatorUsername = creator?.username || (creator?.email ? creator.email.split('@')[0] : `user_${(video.userId || 'guest').slice(0, 6)}`);
+      const creatorUsername =
+        creator?.username ||
+        (creator?.email ? creator.email.split('@')[0] : `user_${(video.userId || 'guest').slice(0, 6)}`);
       const creatorAvatar = (creator as any)?.avatarUrl || video.userAvatar || '';
+
       const creatorFollowsCount = new Set(
-        this.data.follows
+        (this.data.follows || [])
           .filter(f => creatorAliasSet.has(String(f.followingId || '').toLowerCase()))
           .map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
       ).size;
       const creatorFollowingCount = new Set(
-        this.data.follows
+        (this.data.follows || [])
           .filter(f => creatorAliasSet.has(String(f.followerId || '').toLowerCase()))
           .map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
       ).size;
+
       const followersCount = creatorFollowsCount > 0 ? creatorFollowsCount : (creator?.followersCount || 0);
       const followingCount = creatorFollowingCount > 0 ? creatorFollowingCount : (creator?.followingCount || 0);
-
-      // Resolve real-time social metrics
-      const likesCount = this.data.likes.filter(l => l.mediaId === video.id).length;
-      const commentsCount = this.data.comments.filter(c => c.mediaId === video.id).length;
-      const sharesCount = this.data.shares.filter(s => s.mediaId === video.id).length;
-      const savesCount = this.data.saves.filter(s => s.mediaId === video.id).length;
-      const viewsCount = video.viewsCount || 0;
-
-      const isLiked = currentUserId
-        ? this.data.likes.some(l => l.mediaId === video.id && viewerAliasSet.has(String(l.userId || '').toLowerCase()))
-        : false;
-      const isSaved = currentUserId
-        ? this.data.saves.some(s => s.mediaId === video.id && viewerAliasSet.has(String(s.userId || '').toLowerCase()))
-        : false;
       const isFollowing = currentUserId
-        ? this.data.follows.some(
-            f => viewerAliasSet.has(String(f.followerId || '').toLowerCase()) &&
-                 creatorAliasSet.has(String(f.followingId || '').toLowerCase())
+        ? (this.data.follows || []).some(
+            f =>
+              viewerAliasSet.has(String(f.followerId || '').toLowerCase()) &&
+              creatorAliasSet.has(String(f.followingId || '').toLowerCase())
           )
         : false;
+
+      const meta = {
+        creator,
+        creatorAliasSet,
+        creatorName,
+        creatorUsername,
+        creatorAvatar,
+        followersCount,
+        followingCount,
+        isFollowing,
+      };
+      creatorMetaCache.set(cacheKey, meta);
+      return meta;
+    };
+
+    const profile = buildUserInterestProfile({
+      viewerAliases: viewerAliasSet,
+      resolveCanonicalUserId: (id?: string) => this.resolveCanonicalUserId(id || ''),
+      mediaById,
+      allMedia: this.data.media_files,
+      watchHistory: this.data.watch_history || [],
+      likes: this.data.likes || [],
+      comments: this.data.comments || [],
+      saves: this.data.saves || [],
+      shares: this.data.shares || [],
+      follows: this.data.follows || [],
+      searchHistory: this.data.search_history || [],
+    });
+
+    const ranked = rankVideoFeed({
+      videos: publicVideos,
+      currentUserId,
+      viewerUser,
+      mode,
+      profile,
+      resolveCanonicalUserId: (id?: string) => this.resolveCanonicalUserId(id || ''),
+      getCreatorFollowersCount: (media: MediaFile) => getCreatorMeta(media).followersCount,
+      getEngagementCounts: (media: MediaFile) => ({
+        likesCount: likesCountMap.get(media.id) || 0,
+        commentsCount: commentsCountMap.get(media.id) || 0,
+        sharesCount: sharesCountMap.get(media.id) || 0,
+        savesCount: savesCountMap.get(media.id) || 0,
+        viewsCount: media.viewsCount || 0,
+      }),
+      watchHistoryByMedia,
+    });
+
+    // Paginate AFTER ranking so page 1 always contains the top personalized + discovery reels
+    const paginated =
+      limit > 0
+        ? ranked.slice((Math.max(1, page) - 1) * limit, (Math.max(1, page) - 1) * limit + limit)
+        : ranked;
+
+    return paginated.map(entry => {
+      const video = entry.media;
+      const meta = getCreatorMeta(video);
+
+      const likesCount = likesCountMap.get(video.id) || 0;
+      const commentsCount = commentsCountMap.get(video.id) || 0;
+      const sharesCount = sharesCountMap.get(video.id) || 0;
+      const savesCount = savesCountMap.get(video.id) || 0;
+      const viewsCount = video.viewsCount || 0;
+
+      const isLiked = viewerLikedIds.has(video.id);
+      const isSaved = viewerSavedIds.has(video.id);
+      const isFollowing = meta.isFollowing;
 
       let fullVideoUrl = video.fileUrl || '';
       if (fullVideoUrl.startsWith('/') && baseUrl) {
@@ -3541,11 +3842,17 @@ class Database {
         fullThumbnailUrl = `${baseUrl}${fullThumbnailUrl}`;
       }
 
-      const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, (video as any).qualityFiles);
+      const { qualities, qualityUrls } = buildQualityOptions(
+        video.id,
+        baseUrl,
+        video.width,
+        video.height,
+        (video as any).qualityFiles
+      );
 
       return {
         id: video.id,
-        userId: creator?.id || video.userId,
+        userId: meta.creator?.id || video.userId,
         videoUrl: fullVideoUrl,
         thumbnailUrl: fullThumbnailUrl,
         qualities,
@@ -3554,23 +3861,23 @@ class Database {
         caption: video.caption || video.tags?.join(' ') || video.originalName,
         hashtags: video.tags || [],
         mentions: video.mentions || [],
-        music: video.music || { title: 'Original Sound', artist: creatorName },
+        music: video.music || { title: 'Original Sound', artist: meta.creatorName },
         duration: video.duration || 15,
         createdAt: video.createdAt,
         visibility: video.visibility || 'public',
         commentsEnabled: video.commentsEnabled !== false,
         duetEnabled: video.duetEnabled !== false,
         profile: {
-          id: creator?.id || video.userId,
-          firebaseUid: creator?.firebaseUid,
-          name: creatorName,
-          username: creatorUsername,
-          avatarUrl: creatorAvatar,
-          bio: (creator as any)?.bio || '',
-          socialLinks: (creator as any)?.socialLinks || {},
-          followersCount,
-          followingCount,
-          isVerified: Boolean(creator?.isVerified)
+          id: meta.creator?.id || video.userId,
+          firebaseUid: meta.creator?.firebaseUid,
+          name: meta.creatorName,
+          username: meta.creatorUsername,
+          avatarUrl: meta.creatorAvatar,
+          bio: (meta.creator as any)?.bio || '',
+          socialLinks: (meta.creator as any)?.socialLinks || {},
+          followersCount: meta.followersCount,
+          followingCount: meta.followingCount,
+          isVerified: Boolean(meta.creator?.isVerified),
         },
         social: {
           likes: likesCount,
@@ -3582,7 +3889,7 @@ class Database {
           isSaved,
           isBookmarked: isSaved,
           isFollowing,
-          isFollowingCreator: isFollowing
+          isFollowingCreator: isFollowing,
         },
         likesCount,
         commentsCount,
@@ -3592,7 +3899,14 @@ class Database {
         isLiked,
         isSaved,
         isBookmarked: isSaved,
-        isFollowing: isFollowing
+        isFollowing: isFollowing,
+        recommendation: {
+          score: entry.score,
+          reason: entry.reason,
+          matchedTags: entry.matchedTags,
+          isColdStartBoost: entry.isColdStartBoost,
+          isDiscoverySlot: entry.isDiscoverySlot,
+        },
       };
     });
   }

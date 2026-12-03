@@ -100,7 +100,7 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
               id: targetUserId,
               name: identifier.split('@')[0],
               email: identifier,
-              avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(identifier)}`,
+              avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(identifier)}`,
               bio: 'Masti Video Creator',
               followersCount: 0,
               followingCount: 0,
@@ -451,7 +451,7 @@ router.get(['/bookmarks/:email', '/saves/:email'], (req: Request, res: Response)
       const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
       const creator = db.findUserById(item.userId) || db.findUserByEmail(item.userEmail || '');
       const creatorName = creator?.name || item.userName || 'Masti Creator';
-      const creatorAvatar = (creator as any)?.avatarUrl || item.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(creatorName)}`;
+      const creatorAvatar = (creator as any)?.avatarUrl || item.userAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(creatorName)}`;
 
       return {
         ...item,
