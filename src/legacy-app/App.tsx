@@ -57,10 +57,19 @@ function MainLayout() {
   const isProcessingQualityRef = useRef(false);
   const skippedAutoQualityIdsRef = useRef<Set<string>>(new Set());
 
-  const { isAuthenticated, user, isAdmin, loginWithGoogle } = useAuth();
+  const { isAuthenticated, user, isAdmin } = useAuth();
   const { showToast } = useToast();
 
   const fetchMedia = useCallback(async (showSuccessToast = false, silent = false) => {
+    if (!isAuthenticated) {
+      setMedia([]);
+      setSelectedVideo(null);
+      setSelectedImage(null);
+      setSelectedAudio(null);
+      setLoadingMedia(false);
+      setIsRefreshing(false);
+      return;
+    }
     if (!silent) {
       setLoadingMedia(true);
       setIsRefreshing(true);
@@ -86,7 +95,7 @@ function MainLayout() {
       setLoadingMedia(false);
       setIsRefreshing(false);
     }
-  }, [showToast]);
+  }, [isAuthenticated, showToast]);
 
   useEffect(() => {
     fetchMedia();
@@ -334,7 +343,7 @@ function MainLayout() {
             {activeTab === 'account' && <UserLoginDisplay />}
 
             {activeTab === 'admin' && (
-              isAdmin ? (
+              isAuthenticated ? (
                 <AdminConsole onNavigateToPayouts={() => setActiveTab('payouts')} />
               ) : (
                 <div className="max-w-xl mx-auto p-6 sm:p-8 bg-slate-900 border border-amber-500/30 rounded-3xl text-center space-y-6 shadow-2xl mt-4">
@@ -343,42 +352,22 @@ function MainLayout() {
                   </div>
                   <div>
                     <span className="px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold uppercase tracking-wider">
-                      Restricted Access
+                      Sign In Required
                     </span>
                     <h3 className="text-xl sm:text-2xl font-black text-white mt-3">
-                      Super Administrator Login Required
+                      Sign In to Open Your Admin Console
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-400 mt-2 leading-relaxed">
-                      Admin Console ko access karne ke liye Masti Bash ke official Super Admin (Raj Kali Kumar) ke roop mein login hona avashyak hai.
+                      Apne Gmail account se Firebase login karein. Har Gmail account ko apna personal aur secure Admin Console milta hai.
                     </p>
-                  </div>
-                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-left space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Authorized Admin Account:</span>
-                      <span className="font-bold text-amber-400">Raj Kali Kumar (Owner)</span>
-                    </div>
-                    <div className="text-xs font-mono text-slate-300">rajkalikumar8789@gmail.com</div>
                   </div>
                   <div className="space-y-2.5">
                     <button
                       type="button"
-                      onClick={async () => {
-                        const res = await loginWithGoogle('rajkalikumar8789@gmail.com', 'Raj Kali Kumar');
-                        if (res.success) {
-                          showToast('Super Admin (Raj Kali Kumar) Logged In!', 'success');
-                        }
-                      }}
-                      className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm transition-all shadow-xl shadow-amber-500/20 active:scale-95 cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <Shield className="w-4 h-4 text-slate-950" />
-                      <span>👑 1-Click Login as Super Admin (Raj Kali Kumar)</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => handleOpenAuth('login')}
-                      className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-semibold text-xs transition-all border border-slate-700 cursor-pointer"
+                      className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-all cursor-pointer"
                     >
-                      Sign In with Password / Custom Email
+                      Sign In with Gmail
                     </button>
                   </div>
                 </div>

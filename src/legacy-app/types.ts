@@ -241,6 +241,8 @@ export interface PayoutTransaction {
   accountNumber?: string;
   ifsc?: string;
   upiId?: string;
+  panNumber?: string;
+  panHolderName?: string;
   transactionRef: string;
   createdAt: string;
   updatedAt?: string;
@@ -249,6 +251,37 @@ export interface PayoutTransaction {
   userName?: string;
   userEmail?: string;
   avatarUrl?: string;
+}
+
+export interface TransactionHistoryEntry {
+  id: string;
+  payoutId: string;
+  accountKey?: string;
+  userId: string;
+  userName: string;
+  userEmail?: string;
+  avatarUrl?: string;
+  accountHolderName: string;
+  amount: number;
+  currency: string;
+  method: 'upi' | 'bank_transfer' | 'bank' | 'paytm';
+  accountInfo: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifsc?: string;
+  upiId?: string;
+  panNumber?: string;
+  panHolderName?: string;
+  transactionRef: string;
+  requestedAt: string;
+  approvedAt: string;
+  day: string;
+  month: string;
+  monthNumber: string;
+  year: string;
+  fullDateLabel: string;
+  status: 'completed';
+  immutable: true;
 }
 
 export interface MonetizationData {
@@ -275,6 +308,8 @@ export interface MonetizationData {
     ifsc?: string;
     accountHolderName?: string;
     bankName?: string;
+    panNumber?: string;
+    panHolderName?: string;
   };
   payouts: PayoutTransaction[];
 }
