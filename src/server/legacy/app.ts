@@ -10,6 +10,7 @@ import socialRouter from './routes/social';
 import videosRouter from './routes/videos';
 import searchRouter from './routes/search';
 import { db } from './db';
+import { authenticate, requireAdmin } from './middleware/auth';
 
 
 
@@ -32,9 +33,7 @@ const getApiRootDiscovery = (req: express.Request) => {
     timestamp: new Date().toISOString(),
     config: {
       baseUrl,
-      authHeader: 'x-api-key',
-      apiKey: 'mb_live_aebb2e8c7b9843449bd7f4cb',
-      masterAdminEmail: 'rajkalikumar8789@gmail.com'
+      authHeader: 'x-api-key'
     },
     admob: {
       isAdMobEnabled: Boolean(admob.isAdMobEnabled),
@@ -123,7 +122,7 @@ app.get(['/api/v1/admob', '/api/admob'], (_req, res) => {
   });
 });
 
-app.post(['/api/v1/admob', '/api/admob'], (req, res) => {
+app.post(['/api/v1/admob', '/api/admob'], authenticate, requireAdmin, (req, res) => {
   try {
     const updated = db.updateAdMobConfig(req.body || {});
     return res.status(200).json({

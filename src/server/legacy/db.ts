@@ -7,7 +7,7 @@ bcrypt.setRandomFallback((n: number) => {
   catch { return Array.from({ length: n }, () => Math.floor(Math.random() * 256)); }
 });
 import { v4 as uuidv4 } from 'uuid';
-import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
+import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig } from '@/legacy-app/types';
 import { buildQualityOptions } from './services/videoQuality';
 
 const DATA_DIR = path.resolve('/', 'data');
@@ -37,6 +37,7 @@ interface DatabaseSchema {
   reports: ReportItem[];
   support_tickets: SupportTicket[];
   payouts: PayoutTransaction[];
+  transaction_history: TransactionHistoryEntry[];
   admob_config?: AdMobConfig;
 }
 
@@ -56,6 +57,7 @@ class Database {
     reports: [],
     support_tickets: [],
     payouts: [],
+    transaction_history: [],
     admob_config: {
       appId: 'ca-app-pub-3940256099942544~3347511713',
       bannerAdUnitId: 'ca-app-pub-3940256099942544/6300978111',
@@ -133,6 +135,7 @@ class Database {
           reports: Array.isArray(parsed.reports) ? parsed.reports : [],
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
+          transaction_history: Array.isArray(parsed.transaction_history) ? parsed.transaction_history : [],
           admob_config: parsed.admob_config ? { ...this.data.admob_config, ...parsed.admob_config } : this.data.admob_config
         };
         this.ensureOwnerUserExists();
@@ -164,6 +167,7 @@ class Database {
           reports: Array.isArray(parsed.reports) ? parsed.reports : [],
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
+          transaction_history: Array.isArray(parsed.transaction_history) ? parsed.transaction_history : [],
           admob_config: parsed.admob_config ? { ...this.data.admob_config, ...parsed.admob_config } : this.data.admob_config
         };
         this.ensureOwnerUserExists();
@@ -189,6 +193,16 @@ class Database {
       this.data.payouts = [];
       changed = true;
     }
+    if (!Array.isArray(this.data.transaction_history)) {
+      this.data.transaction_history = [];
+      changed = true;
+    }
+    for (const p of this.data.payouts) {
+      if (p.status === 'completed' && !this.data.transaction_history.some(t => t.payoutId === p.id)) {
+        this.appendPermanentTransactionHistory(p, false);
+        changed = true;
+      }
+    }
     const owner = this.data.users.find(
       u => u.id === 'usr_rajkali_owner' || (u.email && u.email.toLowerCase() === 'rajkalikumar8789@gmail.com')
     );
@@ -210,7 +224,8 @@ class Database {
 
   private seedInitialData() {
     const salt = bcrypt.genSaltSync(10);
-    const primaryPasswordHash = bcrypt.hashSync('admin123', salt);
+    const initialAdminPwd = process.env['ADMIN_PASSWORD'];
+    const primaryPasswordHash = initialAdminPwd ? bcrypt.hashSync(initialAdminPwd, salt) : '';
 
     const ownerEmail = 'rajkalikumar8789@gmail.com';
     const ownerId = 'usr_rajkali_owner';
@@ -304,7 +319,8 @@ class Database {
     const configuredMasterKey = 'mb_live_rajkali_8789_7b31a6fe89d24643';
     if (!ownerExists) {
       const salt = bcrypt.genSaltSync(10);
-      const primaryPasswordHash = bcrypt.hashSync('admin123', salt);
+      const initialAdminPwd = process.env['ADMIN_PASSWORD'];
+      const primaryPasswordHash = initialAdminPwd ? bcrypt.hashSync(initialAdminPwd, salt) : '';
       const ownerId = 'usr_rajkali_owner';
 
       this.data.users.unshift({
@@ -577,6 +593,7 @@ class Database {
       ? rawId
       : (rawFbUid || `usr_${uuidv4().slice(0, 8)}`);
     const fallbackEmail = rawEmail || `${effectiveId}@users.mastibase.app`;
+    const randomApiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
     const newUser: User = {
       id: effectiveId,
       firebaseUid: rawFbUid || (!effectiveId.startsWith('usr_') ? effectiveId : undefined),
@@ -592,11 +609,18 @@ class Database {
       isVerified: false,
       monetizationStatus: 'disabled',
       passwordHash: 'app_synced',
-      apiKey: `mb_live_${effectiveId}`,
+      apiKey: randomApiKey,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
     this.data.users.push(newUser);
+    this.data.api_keys.push({
+      id: 'key_' + uuidv4().slice(0, 8),
+      userId: effectiveId,
+      keyName: `App User Key (${fallbackEmail})`,
+      key: randomApiKey,
+      createdAt: new Date().toISOString()
+    });
     this.persist();
     return newUser;
   }
@@ -805,6 +829,9 @@ class Database {
         for (const p of (this.data.payouts || [])) {
           if (p.userId === oldId) p.userId = nextId;
         }
+        for (const tx of (this.data.transaction_history || [])) {
+          if (tx.userId === oldId) tx.userId = nextId;
+        }
         for (const r of (this.data.reports || [])) {
           if ((r as any).reporterId === oldId) (r as any).reporterId = nextId;
         }
@@ -914,11 +941,31 @@ class Database {
       return existingByUid;
     }
 
-    // Check if user exists by email
+    // Check if user exists by email (includes recovery when Firebase account was deleted & re-registered with same Gmail)
     if (params.email) {
       const existingByEmail = this.findUserByEmail(params.email);
       if (existingByEmail) {
+        if (existingByEmail.firebaseUid && existingByEmail.firebaseUid !== params.firebaseUid) {
+          const prevIds: string[] = Array.isArray((existingByEmail as any).previousIds)
+            ? (existingByEmail as any).previousIds
+            : [];
+          if (!prevIds.includes(existingByEmail.firebaseUid)) {
+            (existingByEmail as any).previousIds = [...prevIds, existingByEmail.firebaseUid];
+          }
+        }
         existingByEmail.firebaseUid = params.firebaseUid;
+        if (!existingByEmail.apiKey) {
+          existingByEmail.apiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
+        }
+        if (!this.data.api_keys.some(k => k.key === existingByEmail.apiKey)) {
+          this.data.api_keys.push({
+            id: 'key_' + uuidv4().slice(0, 8),
+            userId: existingByEmail.id,
+            keyName: `Primary API Key (${existingByEmail.email})`,
+            key: existingByEmail.apiKey,
+            createdAt: existingByEmail.createdAt || new Date().toISOString()
+          });
+        }
         if (params.name && !existingByEmail.name) existingByEmail.name = params.name;
         if (params.avatarUrl && !(existingByEmail as any).avatarUrl) (existingByEmail as any).avatarUrl = params.avatarUrl;
         if (params.phoneNumber && !existingByEmail.phoneNumber) existingByEmail.phoneNumber = params.phoneNumber;
@@ -1450,7 +1497,21 @@ class Database {
 
   // API Key operations
   getUserApiKeys(userId: string): ApiKey[] {
-    return this.data.api_keys.filter(k => k.userId === userId);
+    const keys = this.data.api_keys.filter(k => k.userId === userId);
+    const user = this.findUserById(userId);
+    if (user?.apiKey && !keys.some(k => k.key === user.apiKey)) {
+      const primaryKeyRecord: ApiKey = {
+        id: 'key_' + uuidv4().slice(0, 8),
+        userId: user.id,
+        keyName: `Personal API Key (${user.email || user.id})`,
+        key: user.apiKey,
+        createdAt: user.createdAt || new Date().toISOString()
+      };
+      this.data.api_keys.push(primaryKeyRecord);
+      this.persist();
+      return [primaryKeyRecord, ...keys];
+    }
+    return keys;
   }
 
   createApiKey(userId: string, keyName: string): ApiKey {
@@ -2134,7 +2195,12 @@ class Database {
       currency: 'INR',
       bankDetails: {
         upiId: custom.upiId || (user as any)?.upiId || '',
-        accountHolderName: custom.accountHolderName || user?.name || ''
+        accountNumber: custom.bankDetails?.accountNumber || custom.accountNumber || '',
+        ifsc: custom.bankDetails?.ifsc || custom.ifsc || '',
+        bankName: custom.bankDetails?.bankName || custom.bankName || '',
+        accountHolderName: custom.bankDetails?.accountHolderName || custom.accountHolderName || user?.name || '',
+        panNumber: custom.bankDetails?.panNumber || custom.panNumber || '',
+        panHolderName: custom.bankDetails?.panHolderName || custom.panHolderName || ''
       },
       payouts: userPayouts
     };
@@ -2156,17 +2222,25 @@ class Database {
       user = this.findUserByEmail(userIdOrEmail);
     }
     if (!user) {
+      const randomKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
       user = {
         id: userIdOrEmail,
         name: userIdOrEmail.includes('@') ? userIdOrEmail.split('@')[0] : 'Masti User',
         email: userIdOrEmail.includes('@') ? userIdOrEmail.toLowerCase() : `${userIdOrEmail}@users.mastibase.app`,
         role: 'user',
         passwordHash: 'synced_user',
-        apiKey: `mb_live_${userIdOrEmail}`,
+        apiKey: randomKey,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
       this.data.users.push(user);
+      this.data.api_keys.push({
+        id: 'key_' + uuidv4().slice(0, 8),
+        userId: user.id,
+        keyName: `Creator API Key (${user.email})`,
+        key: randomKey,
+        createdAt: new Date().toISOString()
+      });
     }
 
     const currentSettings = { ...((user as any).monetizationSettings || {}) };
@@ -2229,10 +2303,22 @@ class Database {
     accountNumber?: string;
     ifsc?: string;
     upiId?: string;
+    panNumber?: string;
+    panHolderName?: string;
     userName?: string;
   }) {
-    let { method, accountInfo = '', accountHolderName, bankName, accountNumber, ifsc, upiId, userName } = params;
+    const { method, panHolderName, userName } = params;
+    let { accountInfo = '', accountHolderName, bankName, accountNumber, ifsc, upiId, panNumber } = params;
     accountInfo = String(accountInfo || '').trim();
+
+    if (!panNumber && accountInfo) {
+      const panMatch = accountInfo.match(/(?:PAN(?:\s*No|\s*Card)?[:\s]+)?\b([A-Z]{5}[0-9]{4}[A-Z])\b/i);
+      if (panMatch) panNumber = panMatch[1].toUpperCase();
+    }
+    const cleanPanNumber = panNumber
+      ? String(panNumber).trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10)
+      : undefined;
+    const cleanPanHolderName = panHolderName ? String(panHolderName).trim() : undefined;
 
     const isUpiMethod = method === 'upi' || method === 'paytm' || (!accountNumber && accountInfo.includes('@'));
 
@@ -2293,7 +2379,9 @@ class Database {
       bankName: bankName || (isUpiMethod ? undefined : 'Bank Transfer'),
       accountNumber: accountNumber || undefined,
       ifsc: ifsc ? ifsc.toUpperCase() : undefined,
-      upiId: upiId || undefined
+      upiId: upiId || undefined,
+      panNumber: cleanPanNumber || undefined,
+      panHolderName: cleanPanHolderName || undefined
     };
   }
 
@@ -2308,6 +2396,10 @@ class Database {
       accountNumber?: string;
       ifsc?: string;
       upiId?: string;
+      panNumber?: string;
+      panHolderName?: string;
+      userName?: string;
+      userAvatar?: string;
     }
   ): PayoutTransaction {
     const numericAmount = Number(amount);
@@ -2324,21 +2416,42 @@ class Database {
       throw new Error(`Insufficient wallet balance! Available: ₹${monetization.walletBalance.toFixed(2)}, Requested: ₹${numericAmount.toFixed(2)}`);
     }
 
-    let user = this.findUserById(userId);
+    let user = this.findUserById(userId) || this.findUserByIdentifier(userId);
     if (!user && userId.includes('@')) {
       user = this.findUserByEmail(userId);
     }
     const canonicalUserId = user ? user.id : userId;
 
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    const incomingMastiName = extraDetails?.userName ? String(extraDetails.userName).trim() : '';
+    const incomingMastiAvatar = extraDetails?.userAvatar ? String(extraDetails.userAvatar).trim() : '';
+
+    if (user) {
+      if (incomingMastiName && !genericNames.has(incomingMastiName.toLowerCase()) && (!user.name || genericNames.has(user.name.trim().toLowerCase()))) {
+        user.name = incomingMastiName;
+      }
+      if (incomingMastiAvatar && !(user as any).avatarUrl) {
+        (user as any).avatarUrl = incomingMastiAvatar;
+      }
+    }
+
+    const mastiDisplayName =
+      (user?.name && !genericNames.has(user.name.trim().toLowerCase()) ? user.name.trim() : '') ||
+      (incomingMastiName && !genericNames.has(incomingMastiName.toLowerCase()) ? incomingMastiName : '') ||
+      user?.name?.trim() ||
+      undefined;
+
     const parsed = this.parseOrFormatPayoutDetails({
       method,
       accountInfo: (accountInfo && accountInfo.trim().length > 0) ? accountInfo : (monetization.bankDetails?.upiId || (user?.email ? `${user.email.split('@')[0]}@oksbi` : 'creator@oksbi')),
-      accountHolderName: extraDetails?.accountHolderName || monetization.bankDetails?.accountHolderName || user?.name,
+      accountHolderName: extraDetails?.accountHolderName || monetization.bankDetails?.accountHolderName || mastiDisplayName || user?.name,
       bankName: extraDetails?.bankName || monetization.bankDetails?.bankName,
       accountNumber: extraDetails?.accountNumber || monetization.bankDetails?.accountNumber,
       ifsc: extraDetails?.ifsc || monetization.bankDetails?.ifsc,
       upiId: extraDetails?.upiId || monetization.bankDetails?.upiId,
-      userName: user?.name
+      panNumber: extraDetails?.panNumber || monetization.bankDetails?.panNumber,
+      panHolderName: extraDetails?.panHolderName || monetization.bankDetails?.panHolderName,
+      userName: mastiDisplayName || user?.name
     });
 
     const payout: PayoutTransaction = {
@@ -2354,11 +2467,16 @@ class Database {
       accountNumber: parsed.accountNumber,
       ifsc: parsed.ifsc,
       upiId: parsed.upiId,
+      panNumber: parsed.panNumber,
+      panHolderName: parsed.panHolderName,
+      userName: mastiDisplayName || parsed.accountHolderName || 'Masti Creator',
+      userEmail: user?.email || '',
+      avatarUrl: (user as any)?.avatarUrl || incomingMastiAvatar || '',
       transactionRef: 'MB_' + (method === 'bank_transfer' || method === 'bank' ? 'BANK_' : 'UPI_') + Math.floor(100000000 + Math.random() * 900000000),
       createdAt: new Date().toISOString()
     };
 
-    // Deduct from wallet balance in user's monetization settings and remember bankDetails
+    // Deduct from wallet balance in user's monetization settings and remember bankDetails + PAN
     if (user) {
       if (!(user as any).monetizationSettings) {
         (user as any).monetizationSettings = {};
@@ -2371,6 +2489,8 @@ class Database {
         ifsc: parsed.ifsc || (user as any).monetizationSettings?.bankDetails?.ifsc,
         bankName: parsed.bankName || (user as any).monetizationSettings?.bankDetails?.bankName,
         accountHolderName: parsed.accountHolderName || (user as any).monetizationSettings?.bankDetails?.accountHolderName,
+        panNumber: parsed.panNumber || (user as any).monetizationSettings?.bankDetails?.panNumber,
+        panHolderName: parsed.panHolderName || (user as any).monetizationSettings?.bankDetails?.panHolderName,
       };
       user.updatedAt = new Date().toISOString();
     }
@@ -2391,7 +2511,251 @@ class Database {
     return payout;
   }
 
-  updatePayoutStatus(payoutId: string, status: 'completed' | 'rejected', transactionRef?: string): PayoutTransaction {
+  private resolveAccountLedgerKey(params: { userId?: string; email?: string; userName?: string }): string {
+    const cleanUid = String(params.userId || '').trim();
+    if (cleanUid && cleanUid !== 'usr_anonymous') {
+      return cleanUid.toLowerCase();
+    }
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+    if (cleanEmail) {
+      return `email:${cleanEmail}`;
+    }
+    const cleanName = String(params.userName || 'masti creator').trim().toLowerCase();
+    return `name:${cleanName}`;
+  }
+
+  private appendPermanentTransactionHistory(payout: PayoutTransaction, shouldPersist: boolean = true): TransactionHistoryEntry {
+    if (!Array.isArray(this.data.transaction_history)) {
+      this.data.transaction_history = [];
+    }
+    const existing = this.data.transaction_history.find(t => t.payoutId === payout.id);
+    if (existing) {
+      return existing;
+    }
+
+    const user =
+      this.findUserById(payout.userId) ||
+      this.findUserByIdentifier(payout.userId) ||
+      (payout.userEmail ? this.findUserByEmail(payout.userEmail) : undefined);
+
+    const resolvedUserId = user?.id || payout.userId;
+    const resolvedEmail = (user?.email || payout.userEmail || '').trim();
+    const resolvedEmailLower = resolvedEmail.toLowerCase();
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    const isNonGeneric = (val?: string) => Boolean(val && val.trim() && !genericNames.has(val.trim().toLowerCase()));
+
+    // Find any prior approved entry for this exact Masti Video App account so second/future payouts stay in the SAME list
+    const aliases = this.getUserAliasIds(user, resolvedUserId);
+    if (resolvedEmailLower) aliases.add(resolvedEmailLower);
+    const priorEntry = this.data.transaction_history.find(t =>
+      aliases.has(String(t.userId || '').toLowerCase()) ||
+      (resolvedEmailLower && String(t.userEmail || '').toLowerCase() === resolvedEmailLower)
+    );
+
+    const approvedIso = payout.processedAt || payout.updatedAt || new Date().toISOString();
+    const dt = new Date(approvedIso);
+    const validDate = isNaN(dt.getTime()) ? new Date() : dt;
+    const monthNames = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    const day = String(validDate.getDate()).padStart(2, '0');
+    const month = monthNames[validDate.getMonth()] || 'January';
+    const monthNumber = String(validDate.getMonth() + 1).padStart(2, '0');
+    const year = String(validDate.getFullYear());
+    const timePart = validDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const fullDateLabel = `${day} ${month} ${year}, ${timePart}`;
+
+    const holderName = String(payout.accountHolderName || user?.name || payout.userName || 'Masti Creator').trim();
+    // Always prefer the Masti Video App ID's name & DP first!
+    const creatorName = (
+      (isNonGeneric(user?.name) ? user!.name.trim() : '') ||
+      (isNonGeneric(payout.userName) ? String(payout.userName).trim() : '') ||
+      (isNonGeneric(priorEntry?.userName) ? String(priorEntry!.userName).trim() : '') ||
+      holderName ||
+      'Masti Creator'
+    );
+    const creatorAvatar = (user as any)?.avatarUrl || payout.avatarUrl || priorEntry?.avatarUrl || '';
+    const bankDetails = (user as any)?.monetizationSettings?.bankDetails || {};
+    const accountKey = priorEntry?.accountKey || this.resolveAccountLedgerKey({
+      userId: resolvedUserId,
+      email: resolvedEmail,
+      userName: creatorName
+    });
+
+    const entry: TransactionHistoryEntry = {
+      id: 'txh_' + uuidv4().slice(0, 10),
+      payoutId: payout.id,
+      accountKey,
+      userId: resolvedUserId,
+      userName: creatorName,
+      userEmail: resolvedEmail,
+      avatarUrl: creatorAvatar,
+      accountHolderName: holderName,
+      amount: Number(payout.amount) || 0,
+      currency: payout.currency || 'INR',
+      method: payout.method,
+      accountInfo: payout.accountInfo,
+      bankName: payout.bankName,
+      accountNumber: payout.accountNumber,
+      ifsc: payout.ifsc,
+      upiId: payout.upiId,
+      panNumber: payout.panNumber || bankDetails.panNumber || undefined,
+      panHolderName: payout.panHolderName || bankDetails.panHolderName || undefined,
+      transactionRef: payout.transactionRef,
+      requestedAt: payout.createdAt || approvedIso,
+      approvedAt: approvedIso,
+      day,
+      month,
+      monthNumber,
+      year,
+      fullDateLabel,
+      status: 'completed',
+      immutable: true
+    };
+
+    // Append-only permanent record — never deleted
+    this.data.transaction_history.unshift(entry);
+    if (shouldPersist) {
+      this.persist();
+    }
+    return entry;
+  }
+
+  getTransactionHistory(scopeUser?: { id?: string; email?: string; role?: string }): TransactionHistoryEntry[] {
+    if (!Array.isArray(this.data.transaction_history)) {
+      this.data.transaction_history = [];
+    }
+    // Backfill any approved payouts that aren't in transaction_history yet
+    let backfilled = false;
+    for (const p of (this.data.payouts || [])) {
+      if (p.status === 'completed' && !this.data.transaction_history.some(t => t.payoutId === p.id)) {
+        this.appendPermanentTransactionHistory(p, false);
+        backfilled = true;
+      }
+    }
+    if (backfilled) {
+      this.persist();
+    }
+
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    const isNonGeneric = (val?: string) => Boolean(val && val.trim() && !genericNames.has(val.trim().toLowerCase()));
+
+    // Live-enrich each permanent entry with the user's Masti Video App ID name, DP, and canonical accountKey
+    const enriched = this.data.transaction_history.map(entry => {
+      const liveUser =
+        this.findUserById(entry.userId) ||
+        this.findUserByIdentifier(entry.userId) ||
+        (entry.userEmail ? this.findUserByEmail(entry.userEmail) : undefined);
+
+      const resolvedUserId = liveUser?.id || entry.userId;
+      const resolvedEmail = (liveUser?.email || entry.userEmail || '').trim();
+      const mastiName = (
+        (isNonGeneric(liveUser?.name) ? liveUser!.name.trim() : '') ||
+        (isNonGeneric(entry.userName) ? entry.userName.trim() : '') ||
+        entry.accountHolderName ||
+        'Masti Creator'
+      );
+      const mastiAvatar = (liveUser as any)?.avatarUrl || entry.avatarUrl || '';
+      const accountKey = this.resolveAccountLedgerKey({
+        userId: resolvedUserId,
+        email: resolvedEmail,
+        userName: mastiName
+      });
+
+      return {
+        ...entry,
+        accountKey,
+        userId: resolvedUserId,
+        userName: mastiName,
+        userEmail: resolvedEmail,
+        avatarUrl: mastiAvatar
+      };
+    });
+
+    const sorted = enriched.sort(
+      (a, b) => new Date(b.approvedAt).getTime() - new Date(a.approvedAt).getTime()
+    );
+
+    if (!scopeUser || scopeUser.role === 'admin') {
+      return sorted;
+    }
+
+    const selfUser = scopeUser.id ? (this.findUserById(scopeUser.id) || this.findUserByIdentifier(scopeUser.id)) : undefined;
+    const aliases = this.getUserAliasIds(selfUser, scopeUser.id || scopeUser.email || '');
+    const emailLower = (scopeUser.email || selfUser?.email || '').toLowerCase();
+    if (emailLower) aliases.add(emailLower);
+
+    return sorted.filter(entry =>
+      aliases.has(String(entry.userId || '').toLowerCase()) ||
+      (emailLower && String(entry.userEmail || '').toLowerCase() === emailLower)
+    );
+  }
+
+  getSelfAdminOverview(userId: string) {
+    const user = this.findUserByIdentifier(userId) || this.findUserById(userId);
+    if (!user) {
+      return {
+        stats: {
+          totalFiles: 0,
+          totalVideos: 0,
+          totalImages: 0,
+          totalBytes: 0,
+          totalUsers: 0,
+          totalLikes: 0,
+          totalComments: 0,
+          totalShares: 0,
+          totalChats: 0,
+          folders: [],
+          tags: []
+        },
+        users: [],
+        recentMedia: []
+      };
+    }
+
+    const myMedia = this.getAllMedia({ userId: user.id });
+    const totalVideos = myMedia.filter(f => f.mediaType === 'video').length;
+    const totalImages = myMedia.filter(f => f.mediaType === 'image').length;
+    const totalBytes = myMedia.reduce((acc, f) => acc + (f.fileSize || 0), 0);
+    const totalLikes = myMedia.reduce((acc, f) => acc + (Number((f as any).likesCount) || 0), 0);
+    const totalComments = myMedia.reduce((acc, f) => acc + (Number((f as any).commentsCount) || 0), 0);
+    const totalShares = myMedia.reduce((acc, f) => acc + (Number((f as any).sharesCount) || 0), 0);
+
+    const selfUserRecord = {
+      id: user.id,
+      name: user.name,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      avatarUrl: (user as any).avatarUrl,
+      bio: (user as any).bio,
+      createdAt: user.createdAt,
+      totalUploads: myMedia.length,
+      isVerified: Boolean(user.isVerified),
+      monetization: this.getMonetizationData(user.id)
+    };
+
+    return {
+      stats: {
+        totalFiles: myMedia.length,
+        totalVideos,
+        totalImages,
+        totalBytes,
+        totalUsers: 1,
+        totalLikes,
+        totalComments,
+        totalShares,
+        totalChats: this.data.chats.filter(c => c.senderId === user.id || c.receiverId === user.id).length,
+        folders: Array.from(new Set(myMedia.map(f => f.folder || 'general'))).filter(Boolean),
+        tags: Array.from(new Set(myMedia.flatMap(f => f.tags || []))).filter(Boolean)
+      },
+      users: [selfUserRecord],
+      recentMedia: myMedia.slice(0, 10)
+    };
+  }
+
+  updatePayoutStatus(payoutId: string, status: 'completed' | 'rejected', transactionRef?: string, adminMessage?: string): PayoutTransaction {
     const payout = this.data.payouts.find(p => p.id === payoutId);
     if (!payout) {
       throw new Error('Payout request not found.');
@@ -2400,14 +2764,23 @@ class Database {
       throw new Error(`Payout request already ${payout.status}.`);
     }
 
+    const nowIso = new Date().toISOString();
     payout.status = status;
+    payout.processedAt = nowIso;
+    payout.updatedAt = nowIso;
     if (transactionRef) {
       payout.transactionRef = transactionRef;
+    }
+    if (adminMessage) {
+      (payout as any).adminMessage = adminMessage;
     }
 
     const user = this.findUserById(payout.userId);
 
     if (status === 'completed') {
+      // Permanently record approved withdrawal under user's name (Date / Month / Year — never deleted)
+      this.appendPermanentTransactionHistory(payout, false);
+
       // Create success notification
       this.createNotification({
         userId: payout.userId,
@@ -2425,7 +2798,7 @@ class Database {
         }
         const currentBal = (user as any).monetizationSettings.walletBalance || 0;
         (user as any).monetizationSettings.walletBalance = Number((currentBal + payout.amount).toFixed(2));
-        user.updatedAt = new Date().toISOString();
+        user.updatedAt = nowIso;
       }
 
       // Create failure notification
@@ -2448,15 +2821,38 @@ class Database {
     if (index === -1) {
       throw new Error('Payout request not found.');
     }
+    // Note: Only deletes from pending/active requests queue; NEVER deletes from permanent transaction_history
     this.data.payouts.splice(index, 1);
     this.persist();
     return true;
   }
 
+  deletePayouts(payoutIds: string[]): number {
+    const idSet = new Set(payoutIds);
+    const before = this.data.payouts.length;
+    // Note: Never removes permanent transaction_history records
+    this.data.payouts = this.data.payouts.filter(p => !idSet.has(p.id));
+    const deletedCount = before - this.data.payouts.length;
+    if (deletedCount > 0) {
+      this.persist();
+    }
+    return deletedCount;
+  }
+
   getPayouts(): PayoutTransaction[] {
     const list = this.data.payouts || [];
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
     return list.map(p => {
-      const user = this.findUserById(p.userId) || this.findUserByEmail(p.userId);
+      const user =
+        this.findUserById(p.userId) ||
+        this.findUserByIdentifier(p.userId) ||
+        (p.userEmail ? this.findUserByEmail(p.userEmail) : undefined);
+      const bankDetails = (user as any)?.monetizationSettings?.bankDetails || {};
+      const resolvedName =
+        (user?.name && !genericNames.has(user.name.trim().toLowerCase()) ? user.name.trim() : '') ||
+        (p.userName && !genericNames.has(p.userName.trim().toLowerCase()) ? p.userName.trim() : '') ||
+        user?.name ||
+        p.userName;
       const parsed = this.parseOrFormatPayoutDetails({
         method: p.method,
         accountInfo: p.accountInfo,
@@ -2465,17 +2861,22 @@ class Database {
         accountNumber: p.accountNumber,
         ifsc: p.ifsc,
         upiId: p.upiId,
-        userName: user?.name
+        panNumber: p.panNumber || bankDetails.panNumber,
+        panHolderName: p.panHolderName || bankDetails.panHolderName,
+        userName: resolvedName
       });
       return {
         ...p,
+        userId: user?.id || p.userId,
         accountInfo: p.accountInfo || parsed.accountInfo,
         accountHolderName: p.accountHolderName || parsed.accountHolderName,
         bankName: p.bankName || parsed.bankName,
         accountNumber: p.accountNumber || parsed.accountNumber,
         ifsc: p.ifsc || parsed.ifsc,
         upiId: p.upiId || parsed.upiId,
-        userName: user?.name || p.userName || 'Masti Creator',
+        panNumber: p.panNumber || parsed.panNumber,
+        panHolderName: p.panHolderName || parsed.panHolderName,
+        userName: resolvedName || 'Masti Creator',
         userEmail: user?.email || p.userEmail || '',
         avatarUrl: (user as any)?.avatarUrl || p.avatarUrl || ''
       };
@@ -2521,6 +2922,7 @@ class Database {
       const derivedUsername = userData.username
         ? String(userData.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
         : (cleanEmail ? cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() : userData.userId.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase());
+      const randomApiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
       user = {
         id: userData.userId,
         firebaseUid: userData.firebaseUid,
@@ -2529,7 +2931,7 @@ class Database {
         email: cleanEmail || `${userData.userId}@users.mastibase.app`,
         role: 'user',
         passwordHash: 'masti_video_app_synced',
-        apiKey: `mb_live_${userData.userId}`,
+        apiKey: randomApiKey,
         followersCount: userData.followersCount !== undefined && Number.isFinite(Number(userData.followersCount)) ? Number(userData.followersCount) : 0,
         followingCount: userData.followingCount !== undefined && Number.isFinite(Number(userData.followingCount)) ? Number(userData.followingCount) : 0,
         isVerified: false,
@@ -2541,6 +2943,13 @@ class Database {
       (user as any).bio = userData.bio !== undefined ? String(userData.bio).trim() : '';
       (user as any).socialLinks = userData.socialLinks && typeof userData.socialLinks === 'object' ? userData.socialLinks : {};
       this.data.users.push(user);
+      this.data.api_keys.push({
+        id: 'key_' + uuidv4().slice(0, 8),
+        userId: user.id,
+        keyName: 'Personal Key',
+        key: randomApiKey,
+        createdAt: new Date().toISOString()
+      });
     } else {
       if (userData.firebaseUid && !user.firebaseUid) {
         user.firebaseUid = userData.firebaseUid;
@@ -2670,7 +3079,7 @@ class Database {
         monetizationEnabled: monetization.isEnabled,
         monetizationStatus: monetization.monetizationStatus,
         isVerified: user ? Boolean(user.isVerified) : false,
-        apiKey: user?.apiKey || `mb_live_${targetUserId}`
+        apiKey: user?.apiKey || ''
       },
       uploadedMedia: userMedia,
       savedMedia: this.data.media_files.filter(m => savedMediaIds.includes(m.id)),
