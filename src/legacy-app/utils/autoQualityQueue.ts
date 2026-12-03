@@ -9,7 +9,7 @@ export interface AutoQualityActor {
 
 export function canManageVideoQuality(item: MediaFile, actor?: AutoQualityActor | null): boolean {
   if (!actor) return false;
-  const isAdmin = actor.role === 'admin' || actor.email?.toLowerCase() === 'rajkalikumar8789@gmail.com';
+  const isAdmin = actor.role === 'admin';
   return Boolean(isAdmin || (actor.id && item.userId === actor.id));
 }
 
