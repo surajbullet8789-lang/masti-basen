@@ -5,7 +5,7 @@ import path from 'pathe';
 import fs from '../shims/fs';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
 import { buildQualityOptions, extractVideoMetadata, verifyAndSaveQualityMp4 } from '../services/videoQuality';
 import { updateOwnProfile } from '../services/profileSync';
 
@@ -41,30 +41,37 @@ const getBaseUrl = (req: any) => {
   return host ? `${proto}://${host}` : '';
 };
 
-const getActingUser = (req: AuthenticatedRequest) => {
-  const suppliedActor = (
-    req.body?.userId ||
-    req.body?.senderId ||
-    req.body?.uid ||
-    req.body?.firebaseUid ||
-    req.body?.userEmail ||
-    req.body?.email ||
-    req.query?.userId ||
-    req.query?.userEmail ||
-    req.query?.email ||
-    req.headers['x-user-id']
-  ) as string | undefined;
+const canAdminDelegate = (req: AuthenticatedRequest) =>
+  req.user?.role === 'admin' && req.authMethod === 'apiKey';
 
-  if (req.authMethod === 'apiKey' && (suppliedActor || req.body?.userEmail || req.body?.email)) {
-    const emailCandidate = req.body?.userEmail || req.body?.email || (suppliedActor && suppliedActor.includes('@') ? suppliedActor : undefined);
-    const ensured = db.resolveOrSyncActor({
-      userId: suppliedActor,
-      firebaseUid: (req.body?.firebaseUid || req.body?.uid) as string | undefined,
-      userName: req.body?.userName || req.body?.name || (req.headers['x-user-name'] as string),
-      userAvatar: req.body?.userAvatar || req.body?.avatarUrl,
-      email: emailCandidate
-    });
-    if (ensured) return ensured;
+const getActingUser = (req: AuthenticatedRequest) => {
+  if (canAdminDelegate(req)) {
+    const suppliedActor = (
+      req.body?.userId ||
+      req.body?.senderId ||
+      req.body?.uid ||
+      req.body?.firebaseUid ||
+      req.body?.userEmail ||
+      req.body?.email ||
+      req.query?.userId ||
+      req.query?.userEmail ||
+      req.query?.email ||
+      req.headers['x-user-id']
+    ) as string | undefined;
+
+    if (suppliedActor || req.body?.userEmail || req.body?.email) {
+      const emailCandidate = req.body?.userEmail || req.body?.email || (suppliedActor && suppliedActor.includes('@') ? suppliedActor : undefined);
+      const ensured = db.resolveOrSyncActor({
+        userId: suppliedActor,
+        firebaseUid: (req.body?.firebaseUid || req.body?.uid) as string | undefined,
+        userName: req.body?.userName || req.body?.name || (req.headers['x-user-name'] as string),
+        userAvatar: req.body?.userAvatar || req.body?.avatarUrl,
+        email: emailCandidate
+      });
+      if (ensured && (ensured.role !== 'admin' || ensured.id === req.user!.id)) {
+        return ensured;
+      }
+    }
   }
   return req.user!;
 };
@@ -78,7 +85,9 @@ router.get('/feed', optionalAuth, (req: AuthenticatedRequest, res: Response) => 
   try {
     const page = parseInt(req.query.page as string, 10) || 1;
     const limitQuery = req.query.limit ? parseInt(req.query.limit as string, 10) : 0; // 0 = unlimited
-    const currentUserId = (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id;
+    const currentUserId = canAdminDelegate(req)
+      ? ((req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id)
+      : req.user?.id;
     const baseUrl = getBaseUrl(req);
 
     const feed = db.getVideoFeed(currentUserId, limitQuery, page, baseUrl);
@@ -114,8 +123,8 @@ router.get('/admob', (_req: Request, res: Response) => {
   }
 });
 
-// POST /api/videos/admob - Update Google AdMob config from MastiBase
-router.post('/admob', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+// POST /api/videos/admob - Update Google AdMob config from MastiBase (Admin Only)
+router.post('/admob', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const updated = db.updateAdMobConfig(req.body || {});
     return res.status(200).json({
@@ -277,7 +286,11 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.query.userId) filter.userId = req.query.userId as string;
     if (req.query.search) filter.search = req.query.search as string;
 
-    const items = db.getAllMedia(filter);
+    const items = db.getAllMedia(filter).filter(item =>
+      item.visibility !== 'private' ||
+      req.user?.role === 'admin' ||
+      (req.user && item.userId === req.user.id)
+    );
     const baseUrl = getBaseUrl(req);
 
     const enriched = items.map(item => {
@@ -306,6 +319,9 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const video = db.getMediaById(req.params.id);
     if (!video) {
       return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    if (video.visibility === 'private' && req.user?.role !== 'admin' && (!req.user || video.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Access denied: Private video' });
     }
 
     const creator = db.findUserByIdentifier(video.userId) || db.findUserByEmail(video.userEmail || '');
@@ -342,13 +358,13 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 });
 
 // POST /api/videos/:id/quality/:quality - Save verified MP4 resolution variant (260p..1080p)
-router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/quality/:quality', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const item = db.getMediaById(req.params.id);
     if (!item || item.mediaType !== 'video') {
       return res.status(404).json({ success: false, error: 'Video not found' });
     }
-    const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isAdmin = req.user?.role === 'admin';
     if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
       return res.status(403).json({ success: false, error: 'Not allowed' });
     }
@@ -375,10 +391,10 @@ router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequ
 });
 
 // POST /api/videos/:id/quality-status - Mark quality generation ready or failed
-router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/quality-status', authenticate, (req: AuthenticatedRequest, res: Response) => {
   const item = db.getMediaById(req.params.id);
   if (!item) return res.status(404).json({ success: false, error: 'Video not found' });
-  const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+  const isAdmin = req.user?.role === 'admin';
   if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
     return res.status(403).json({ success: false, error: 'Not allowed' });
   }
@@ -393,14 +409,14 @@ router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res
 });
 
 // PUT /api/videos/:id - Update video details (Title, Caption, Hashtags, Soundtrack)
-router.put('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.put('/:id', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const video = db.getMediaById(req.params.id);
     if (!video) {
       return res.status(404).json({ success: false, error: 'Video not found' });
     }
 
-    if (req.user && req.user.role !== 'admin' && video.userId && video.userId !== req.user.id && video.userId !== 'usr_anonymous') {
+    if (req.user!.role !== 'admin' && video.userId !== req.user!.id) {
       return res.status(403).json({ success: false, error: 'Permission denied. Only video owner or admin can edit.' });
     }
 
@@ -522,6 +538,22 @@ router.get('/social/profile/:userId', optionalAuth, (req: AuthenticatedRequest, 
   try {
     const resolvedId = db.resolveCanonicalUserId(req.params.userId);
     const profile = db.getUserSyncedProfile(resolvedId);
+    const isPrivileged = Boolean(req.user && (req.user.role === 'admin' || req.user.id === resolvedId));
+    if (!isPrivileged) {
+      const { apiKey: _ak, email: _em, ...safeUser } = (profile.user || {}) as any;
+      return res.json({
+        success: true,
+        data: {
+          syncedAt: profile.syncedAt,
+          user: safeUser,
+          uploadedMedia: (profile.uploadedMedia || []).filter((m: any) => m.visibility !== 'private'),
+          likedMediaIds: profile.likedMediaIds,
+          followers: profile.followers,
+          following: profile.following,
+          recentChatsCount: 0
+        }
+      });
+    }
     return res.json({
       success: true,
       data: profile
@@ -586,7 +618,9 @@ router.get('/social/saves', authenticate, (req: AuthenticatedRequest, res: Respo
 router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
-    const userId = req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id || req.query.userId;
+    const userId = canAdminDelegate(req)
+      ? (req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id || req.query.userId)
+      : req.user?.id;
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -598,15 +632,13 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
     }
 
     const result = db.recordMediaView(mediaId, userId);
-    const creatorMonetization = video.userId ? db.getMonetizationData(video.userId) : null;
 
     return res.json({
       success: true,
       viewsCount: result.viewsCount,
       views: result.viewsCount,
       earningsEarned: result.earningsEarned,
-      monetization: creatorMonetization,
-      message: 'View count incremented and monetization synced successfully'
+      message: 'View count incremented successfully'
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to record view' });
@@ -617,9 +649,9 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
 router.post('/social/videos/:videoId/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { videoId } = req.params;
-    const viewerId = req.authMethod === 'bearer' && req.user?.id
-      ? req.user.id
-      : (req.body?.viewerId || req.body?.userId || req.headers['x-user-id'] || req.user?.id);
+    const viewerId = canAdminDelegate(req)
+      ? (req.body?.viewerId || req.body?.userId || req.headers['x-user-id'] || req.user?.id)
+      : req.user?.id;
     const result = db.recordMediaView(videoId, viewerId);
     return res.json({ success: true, viewsCount: result.viewsCount, views: result.viewsCount, data: result });
   } catch (err: any) {
@@ -632,9 +664,9 @@ router.post('/social/videos/:videoId/share', optionalAuth, (req: AuthenticatedRe
   try {
     const { videoId } = req.params;
     const { platform, shareUrl } = req.body;
-    const actorId = req.authMethod === 'bearer' && req.user?.id
-      ? req.user.id
-      : (req.body?.userId || req.headers['x-user-id'] || req.user?.id);
+    const actorId = canAdminDelegate(req)
+      ? (req.body?.userId || req.headers['x-user-id'] || req.user?.id)
+      : req.user?.id;
     const result = db.recordShare(videoId, actorId, platform, shareUrl);
     return res.json({ success: true, data: result });
   } catch (err: any) {
@@ -685,7 +717,7 @@ router.post('/social/videos/:videoId/comments', authenticate, (req: Authenticate
 router.delete('/social/comments/:commentId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const actor = getActingUser(req);
-    const deleted = db.deleteComment(req.params.commentId, actor.id, req.user!.role === 'admin' && req.authMethod === 'bearer');
+    const deleted = db.deleteComment(req.params.commentId, actor.id, req.user!.role === 'admin');
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Comment not found or unauthorized' });
     }
@@ -703,9 +735,9 @@ router.delete('/social/comments/:commentId', authenticate, (req: AuthenticatedRe
 router.get('/social/users/:userId/follow-state', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const targetUserId = db.resolveCanonicalUserId(req.params.userId);
-    const currentUserId = req.authMethod === 'bearer' && req.user?.id
-      ? req.user.id
-      : ((req.query.viewerId as string) || (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id);
+    const currentUserId = canAdminDelegate(req)
+      ? ((req.query.viewerId as string) || (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id)
+      : req.user?.id;
     const followers = db.getFollowers(targetUserId);
     const following = db.getFollowing(targetUserId);
     const isFollowing = currentUserId ? db.isUserFollowing(currentUserId, targetUserId) : false;
@@ -829,8 +861,14 @@ router.all('/social/search', optionalAuth, (req: AuthenticatedRequest, res: Resp
       db.addSearchHistory(req.user.id, q);
     }
 
-    const videos = db.getAllMedia({ search: q, mediaType: 'video' });
-    const creators = db.getPublicCreators().filter(c => c.name.toLowerCase().includes(q.toLowerCase()) || c.email.toLowerCase().includes(q.toLowerCase()));
+    const videos = db.getAllMedia({ search: q, mediaType: 'video' }).filter(item =>
+      item.visibility !== 'private' ||
+      req.user?.role === 'admin' ||
+      (req.user && item.userId === req.user.id)
+    );
+    const creators = db.getPublicCreators()
+      .filter(c => c.name.toLowerCase().includes(q.toLowerCase()) || (req.user?.role === 'admin' && c.email.toLowerCase().includes(q.toLowerCase())))
+      .map(c => req.user?.role === 'admin' ? c : { ...c, email: undefined });
 
     return res.json({
       success: true,
@@ -884,6 +922,13 @@ router.get('/social/live/:videoId', (req: Request, res: Response) => {
 
 router.post('/social/live/:videoId/count', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
+    const video = db.getMediaById(req.params.videoId);
+    if (!video) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    if (req.user!.role !== 'admin' && video.userId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
     const count = parseInt(req.body.count, 10) || 0;
     const result = db.setLiveVideoViewerCount(req.params.videoId, count);
     return res.json({ success: true, data: result });

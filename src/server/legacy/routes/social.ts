@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { Router, Request, Response } from '../shims/express';
 import { db } from '../db';
-import { AuthenticatedRequest, optionalAuth } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
 import { buildQualityOptions } from '../services/videoQuality';
 
 const router = Router();
@@ -12,41 +12,71 @@ const getBaseUrl = (req: any) => {
   return host ? `${proto}://${host}` : '';
 };
 
+const canAdminDelegate = (req: AuthenticatedRequest) =>
+  req.user?.role === 'admin' && req.authMethod === 'apiKey';
+
 // Helper to extract authenticated user or resolve email/id/uid/username to canonical userId
 function resolveCanonicalUserId(rawId?: string): string {
   return db.resolveCanonicalUserId(rawId);
 }
 
 function getRequester(req: AuthenticatedRequest) {
-  const suppliedActor = (
-    req.body?.userId ||
-    req.body?.uid ||
-    req.body?.firebaseUid ||
-    req.body?.userEmail ||
-    req.body?.email ||
-    req.query?.userId ||
-    req.headers['x-user-id']
-  ) as string | undefined;
+  const canDelegate = canAdminDelegate(req);
+  const suppliedActor = canDelegate
+    ? ((
+        req.body?.userId ||
+        req.body?.uid ||
+        req.body?.firebaseUid ||
+        req.body?.userEmail ||
+        req.body?.email ||
+        req.query?.userId ||
+        req.headers['x-user-id']
+      ) as string | undefined)
+    : undefined;
 
-  const isPersonalBearer = req.authMethod === 'bearer' && Boolean(req.user?.id);
-  const rawUserId = (
-    isPersonalBearer
-      ? req.user!.id
-      : (suppliedActor || req.user?.id || 'usr_anonymous')
-  ) as string;
-
-  const userId = resolveCanonicalUserId(rawUserId);
-  const resolvedUser = userId !== 'usr_anonymous' ? db.findUserByIdentifier(userId) : undefined;
-  const userName = (req.body?.userName || req.body?.name || req.query?.userName || req.headers['x-user-name'] || resolvedUser?.name || (!suppliedActor ? req.user?.name : undefined) || 'Masti User') as string;
-  return { userId, userName };
+  const rawUserId = (canDelegate && suppliedActor ? suppliedActor : (req.user?.id || 'usr_anonymous')) as string;
+  let userId = resolveCanonicalUserId(rawUserId);
+  let resolvedUser = userId !== 'usr_anonymous' ? db.findUserByIdentifier(userId) : undefined;
+  if (canDelegate && resolvedUser?.role === 'admin' && req.user && resolvedUser.id !== req.user.id) {
+    userId = req.user.id;
+    resolvedUser = req.user;
+  }
+  const userName = (
+    canDelegate
+      ? (req.body?.userName || req.body?.name || req.query?.userName || req.headers['x-user-name'] || resolvedUser?.name)
+      : (resolvedUser?.name || req.user?.name)
+  ) || 'Masti User';
+  return { userId, userName: String(userName) };
 }
 
 // ---------------- TWO-WAY APP SYNC ENDPOINTS ---------------- //
 
 // Sync user profile & data from Masti Video App to Masti Bash Cloud, and return full state
-const handleUserSync = (req: Request, res: Response) => {
+const handleUserSync = (req: AuthenticatedRequest, res: Response) => {
   try {
     const body = req.body || {};
+    const canDelegate = canAdminDelegate(req);
+
+    if (!canDelegate) {
+      // Non-admin / Bearer callers can ONLY sync their own authenticated account
+      const self = req.user!;
+      const syncedData = db.syncUserFromApp({
+        userId: self.id,
+        firebaseUid: self.firebaseUid,
+        username: body.username ? String(body.username).trim() : undefined,
+        userName: body.userName || body.name ? String(body.userName || body.name).trim() : self.name,
+        userAvatar: body.userAvatar !== undefined ? body.userAvatar : body.avatarUrl,
+        email: self.email,
+        bio: body.bio,
+        socialLinks: body.socialLinks
+      });
+      return res.json({
+        success: true,
+        message: 'User profile synced permanently',
+        data: syncedData
+      });
+    }
+
     let userId = body.userId || body.id || body.uid || body.firebaseUid;
     const firebaseUid = body.firebaseUid || body.uid;
     let userName = body.userName || body.name;
@@ -63,6 +93,10 @@ const handleUserSync = (req: Request, res: Response) => {
       : undefined;
 
     if (!userId && email && String(email).includes('@')) {
+      const existingByEmail = db.findUserByEmail(String(email));
+      if (existingByEmail && existingByEmail.role === 'admin' && existingByEmail.id !== req.user!.id) {
+        return res.status(403).json({ success: false, error: 'Cannot delegate sync for another admin account' });
+      }
       const user = db.findOrCreateUserByEmail(String(email), userName, userAvatar);
       userId = user.id;
       userName = userName || user.name;
@@ -73,6 +107,10 @@ const handleUserSync = (req: Request, res: Response) => {
     }
 
     const effectiveUserId = userId ? String(userId).trim() : `usr_${String(email).replace(/[^a-zA-Z0-9]/g, '_')}`;
+    const existingTarget = db.findUserByIdentifier(effectiveUserId);
+    if (existingTarget && existingTarget.role === 'admin' && existingTarget.id !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Cannot delegate sync for another admin account' });
+    }
 
     const syncedData = db.syncUserFromApp({
       userId: effectiveUserId,
@@ -97,21 +135,27 @@ const handleUserSync = (req: Request, res: Response) => {
   }
 };
 
-router.post('/user/sync', handleUserSync);
-router.put('/user/sync', handleUserSync);
+router.post('/user/sync', authenticate, handleUserSync);
+router.put('/user/sync', authenticate, handleUserSync);
 
 // Get user profile & media back for Masti Video App (by userId or by email)
-router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifier', '/users/:identifier/profile', '/:identifier/profile', '/:identifier/synced'], (req: Request, res: Response) => {
+router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifier', '/users/:identifier/profile', '/:identifier/profile', '/:identifier/synced'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
     const foundUser = db.findUserByIdentifier(identifier);
     const targetUserId = foundUser?.id || identifier;
+    const isPrivileged = Boolean(
+      req.user &&
+      (req.user.role === 'admin' ||
+        req.user.id === targetUserId ||
+        (foundUser?.email && req.user.email?.toLowerCase() === foundUser.email.toLowerCase()) ||
+        req.user.email?.toLowerCase() === identifier.toLowerCase())
+    );
 
     const profile = db.getUserSyncedProfile(targetUserId);
 
     if (!foundUser && profile.uploadedMedia.length === 0 && profile.followers.length === 0 && profile.following.length === 0) {
-      // Check if user has uploaded media by email
-      const userMedia = db.getAllMedia({ userEmail: identifier });
+      const userMedia = db.getAllMedia({ userEmail: identifier }).filter(m => isPrivileged || m.visibility !== 'private');
       if (userMedia.length > 0) {
         return res.json({
           success: true,
@@ -120,7 +164,7 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
             user: {
               id: targetUserId,
               name: identifier.split('@')[0],
-              email: identifier,
+              ...(isPrivileged ? { email: identifier } : {}),
               avatarUrl: '',
               bio: '',
               socialLinks: {},
@@ -131,8 +175,7 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
               totalLikesReceived: 0,
               totalCommentsReceived: 0,
               totalSharesReceived: 0,
-              totalSavesReceived: 0,
-              apiKey: `mb_live_${targetUserId}`
+              totalSavesReceived: 0
             },
             uploadedMedia: userMedia,
             likedMediaIds: [],
@@ -145,6 +188,22 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
       return res.status(404).json({ success: false, error: 'User not found on Masti Bash Cloud' });
     }
 
+    if (!isPrivileged) {
+      const { apiKey: _ak, email: _em, ...safeUser } = (profile.user || {}) as any;
+      return res.json({
+        success: true,
+        data: {
+          syncedAt: profile.syncedAt,
+          user: safeUser,
+          uploadedMedia: (profile.uploadedMedia || []).filter((m: any) => m.visibility !== 'private'),
+          likedMediaIds: profile.likedMediaIds,
+          followers: profile.followers,
+          following: profile.following,
+          recentChatsCount: 0
+        }
+      });
+    }
+
     return res.json({
       success: true,
       data: profile
@@ -155,14 +214,38 @@ router.get(['/user/:identifier', '/user/:identifier/profile', '/users/:identifie
 });
 
 // Alias for /user/:identifier/synced-profile for SDK and Replit prompt
-router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profile'], (req: Request, res: Response) => {
+router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profile'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
     const foundUser = db.findUserByIdentifier(identifier);
     const targetUserId = foundUser?.id || identifier;
+    const isPrivileged = Boolean(
+      req.user &&
+      (req.user.role === 'admin' ||
+        req.user.id === targetUserId ||
+        (foundUser?.email && req.user.email?.toLowerCase() === foundUser.email.toLowerCase()) ||
+        req.user.email?.toLowerCase() === identifier.toLowerCase())
+    );
 
-    const profile = db.getUserSyncedProfile(targetUserId);
-    const user = profile.user;
+    const rawProfile = db.getUserSyncedProfile(targetUserId);
+    let user = rawProfile.user;
+    let profile: any = rawProfile;
+    if (!isPrivileged) {
+      const { apiKey: _ak, email: _em, ...safeUser } = (rawProfile.user || {}) as any;
+      user = safeUser;
+      profile = {
+        syncedAt: rawProfile.syncedAt,
+        user: safeUser,
+        uploadedMedia: (rawProfile.uploadedMedia || []).filter((m: any) => m.visibility !== 'private'),
+        likedMediaIds: rawProfile.likedMediaIds,
+        followers: rawProfile.followers,
+        following: rawProfile.following,
+        unreadNotificationsCount: 0,
+        unreadChatsCount: 0,
+        recentChatsCount: 0
+      };
+    }
+
     const isVerified = Boolean(user?.isVerified);
     const followersCount = user?.followersCount || 0;
     const followingCount = user?.followingCount || 0;
@@ -172,8 +255,8 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
     const totalShares = user?.totalSharesReceived || 0;
     const totalSaves = user?.totalSavesReceived || 0;
     const totalViews = user?.totalViewsReceived || 0;
-    const unreadNotificationsCount = profile.unreadNotificationsCount || 0;
-    const unreadChatsCount = profile.unreadChatsCount || 0;
+    const unreadNotificationsCount = isPrivileged ? (profile.unreadNotificationsCount || 0) : 0;
+    const unreadChatsCount = isPrivileged ? (profile.unreadChatsCount || 0) : 0;
     const bio = user?.bio || '';
     const avatarUrl = user?.avatarUrl || '';
     const socialLinks = user?.socialLinks || {};
@@ -223,8 +306,8 @@ router.get(['/user/:identifier/synced-profile', '/users/:identifier/synced-profi
 router.get('/user/:identifier/files', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
-    const isGlobal = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
-    const isSelf = req.user && (req.user.id === identifier || req.user.email.toLowerCase() === identifier.toLowerCase());
+    const isGlobal = req.user?.role === 'admin';
+    const isSelf = req.user && (req.user.id === identifier || req.user.email?.toLowerCase() === identifier.toLowerCase());
 
     if (!isGlobal && !isSelf) {
       return res.json({
@@ -261,12 +344,11 @@ router.get('/user/:identifier/files', optionalAuth, (req: AuthenticatedRequest, 
 // Get all active Masti creators and network users (Secured: Admin gets all, other users see themselves, logged out sees empty)
 router.get('/creators', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const isGlobal = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isGlobal = req.user?.role === 'admin';
     let creators = [];
     if (isGlobal) {
       creators = db.getPublicCreators();
     } else if (req.user) {
-      // Non-admin can only see themselves in the list
       creators = db.getPublicCreators().filter(c => c.id === req.user!.id || c.email === req.user!.email);
     }
 
@@ -283,7 +365,7 @@ router.get('/creators', optionalAuth, (req: AuthenticatedRequest, res: Response)
 // Get global social statistics (Secured: Requires Admin role)
 router.get('/stats', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const isGlobal = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isGlobal = req.user?.role === 'admin';
     if (!isGlobal) {
       // Return empty stats for non-admins
       return res.json({
@@ -311,7 +393,7 @@ router.get('/stats', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
 // ---------------- LIKES ENDPOINTS ---------------- //
 
 // Toggle Like on Media
-router.post(['/like', '/likes'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post(['/like', '/likes'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId } = req.body;
     const { userId, userName } = getRequester(req);
@@ -369,7 +451,7 @@ router.get('/likes/user/:userId', (req: Request, res: Response) => {
 // ---------------- COMMENTS ENDPOINTS ---------------- //
 
 // Add comment to media
-router.post(['/comment', '/comments'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post(['/comment', '/comments'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId, userAvatar } = req.body;
     const commentText = (req.body.comment || req.body.text || '').trim();
@@ -413,11 +495,11 @@ router.get(['/comment/:mediaId', '/comments/:mediaId'], (req: Request, res: Resp
 });
 
 // Delete a comment
-router.delete(['/comment/:commentId', '/comments/:commentId'], (req: Request, res: Response) => {
+router.delete(['/comment/:commentId', '/comments/:commentId'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { commentId } = req.params;
     const { userId } = getRequester(req);
-    const isAdmin = req.body?.isAdmin === true;
+    const isAdmin = req.user!.role === 'admin';
 
     const deleted = db.deleteComment(commentId, userId, isAdmin);
     if (!deleted) {
@@ -433,11 +515,11 @@ router.delete(['/comment/:commentId', '/comments/:commentId'], (req: Request, re
 // ---------------- BOOKMARKS / SAVES ENDPOINTS ---------------- //
 
 // Toggle Bookmark / Save on Media
-router.post(['/bookmark', '/bookmarks', '/save', '/saves'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post(['/bookmark', '/bookmarks', '/save', '/saves'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { mediaId, userId: bodyUserId } = req.body;
     const { userId: reqUserId } = getRequester(req);
-    const userId = bodyUserId ? resolveCanonicalUserId(bodyUserId) : reqUserId;
+    const userId = (canAdminDelegate(req) && bodyUserId) ? resolveCanonicalUserId(bodyUserId) : reqUserId;
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -461,13 +543,16 @@ router.post(['/bookmark', '/bookmarks', '/save', '/saves'], optionalAuth, (req: 
   }
 });
 
-// Get Bookmarked Media by user email or ID
-router.get(['/bookmarks/:email', '/saves/:email'], (req: Request, res: Response) => {
+// Get Bookmarked Media by user email or ID (Protected: Owner or Admin only)
+router.get(['/bookmarks/:email', '/saves/:email'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { email } = req.params;
     const baseUrl = getBaseUrl(req);
     const matchedUser = db.findUserByIdentifier(email);
-    const targetUserId = matchedUser?.id || email;
+    const targetUserId = matchedUser?.id || resolveCanonicalUserId(email);
+    if (req.user!.role !== 'admin' && req.user!.id !== targetUserId && req.user!.email?.toLowerCase() !== email.toLowerCase()) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
 
     const rawSaves = db.getUserSaves(targetUserId);
     const enrichedBookmarks = rawSaves.map(item => {
@@ -511,7 +596,7 @@ router.post(['/share', '/shares'], optionalAuth, (req: AuthenticatedRequest, res
   try {
     const { mediaId, platform, shareUrl, userId: bodyUserId } = req.body;
     const { userId: reqUserId } = getRequester(req);
-    const userId = bodyUserId ? resolveCanonicalUserId(bodyUserId) : (reqUserId || 'anonymous');
+    const userId = (canAdminDelegate(req) && bodyUserId) ? resolveCanonicalUserId(bodyUserId) : (reqUserId || 'anonymous');
 
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
@@ -549,18 +634,18 @@ router.get('/share/:mediaId', (req: Request, res: Response) => {
 // ---------------- FOLLOWERS / FOLLOWING ENDPOINTS ---------------- //
 
 // Toggle follow a user (supports both body and URL param)
-router.post('/follow/:targetUserId?', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post('/follow/:targetUserId?', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.targetUserId || req.body.creatorId || req.body.followingEmail || req.body.targetEmail || req.body.userId;
     const followingId = rawTargetId ? resolveCanonicalUserId(rawTargetId) : '';
     const followingName = req.body.followingName || req.body.creatorName || req.body.userName;
     const requester = getRequester(req);
     const suppliedFollower = req.body?.followerId || req.body?.followerEmail || req.body?.actorId;
-    const followerId = (req.authMethod !== 'bearer' && suppliedFollower)
+    const followerId = (canAdminDelegate(req) && suppliedFollower)
       ? resolveCanonicalUserId(suppliedFollower)
       : requester.userId;
     const followerUser = followerId !== 'usr_anonymous' ? db.findUserByIdentifier(followerId) : undefined;
-    const followerName = req.body.followerName || followerUser?.name || requester.userName;
+    const followerName = (canAdminDelegate(req) ? req.body.followerName : undefined) || followerUser?.name || requester.userName;
 
     if (!followingId) {
       return res.status(400).json({ success: false, error: 'followingId or targetUserId is required' });
@@ -615,12 +700,12 @@ router.get('/following/:userId', (req: Request, res: Response) => {
 // ---------------- CHAT & MESSAGING ENDPOINTS ---------------- //
 
 // Send a chat message
-router.post(['/chat', '/chats', '/chat/send'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post(['/chat', '/chats', '/chat/send'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { senderId: bodySenderId, senderName: bodySenderName, receiverId, receiverName, message, mediaUrl, mediaType } = req.body;
     const requester = getRequester(req);
-    const senderId = (req.authMethod !== 'bearer' && bodySenderId) ? resolveCanonicalUserId(bodySenderId) : requester.userId;
-    const senderName = bodySenderName || requester.userName;
+    const senderId = (canAdminDelegate(req) && bodySenderId) ? resolveCanonicalUserId(bodySenderId) : requester.userId;
+    const senderName = (canAdminDelegate(req) ? bodySenderName : undefined) || requester.userName;
 
     if (!receiverId || (!message && !mediaUrl)) {
       return res.status(400).json({ success: false, error: 'receiverId and message or mediaUrl are required' });
@@ -647,17 +732,23 @@ router.post(['/chat', '/chats', '/chat/send'], optionalAuth, (req: Authenticated
   }
 });
 
-// Get conversation between two users
-router.get(['/chat/conversation', '/chat/messages', '/chats/conversation'], (req: Request, res: Response) => {
+// Get conversation between two users (Protected: Participants or Admin only)
+router.get(['/chat/conversation', '/chat/messages', '/chats/conversation'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const user1 = (req.query.user1 || req.query.senderId || req.query.userId) as string;
-    const user2 = (req.query.user2 || req.query.receiverId || req.query.contactId) as string;
+    const rawUser1 = (req.query.user1 || req.query.senderId || req.query.userId) as string;
+    const rawUser2 = (req.query.user2 || req.query.receiverId || req.query.contactId) as string;
 
-    if (!user1 || !user2) {
+    if (!rawUser1 || !rawUser2) {
       return res.status(400).json({ success: false, error: 'user1 and user2 query parameters are required' });
     }
 
-    const messages = db.getChatConversation(user1, user2);
+    const u1 = resolveCanonicalUserId(rawUser1);
+    const u2 = resolveCanonicalUserId(rawUser2);
+    if (req.user!.role !== 'admin' && req.user!.id !== u1 && req.user!.id !== u2) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
+
+    const messages = db.getChatConversation(u1, u2);
     return res.json({
       success: true,
       count: messages.length,
@@ -669,14 +760,18 @@ router.get(['/chat/conversation', '/chat/messages', '/chats/conversation'], (req
   }
 });
 
-// Get user chat threads list
-router.get(['/chat/threads/:userId', '/chat/threads', '/chats/threads/:userId'], (req: Request, res: Response) => {
+// Get user chat threads list (Protected: Self or Admin only)
+router.get(['/chat/threads/:userId', '/chat/threads', '/chats/threads/:userId'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = req.params.userId || (req.query.userId as string) || getRequester(req).userId;
-    const threads = db.getUserChatThreads(userId);
+    const requested = (req.params.userId || req.query.userId) as string | undefined;
+    const resolvedTarget = requested ? resolveCanonicalUserId(requested) : getRequester(req).userId;
+    if (req.user!.role !== 'admin' && resolvedTarget !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
+    const threads = db.getUserChatThreads(resolvedTarget);
     return res.json({
       success: true,
-      userId,
+      userId: resolvedTarget,
       count: threads.length,
       threads,
       data: threads
@@ -687,7 +782,7 @@ router.get(['/chat/threads/:userId', '/chat/threads', '/chats/threads/:userId'],
 });
 
 // Mark chat message as read
-router.post('/chat/read/:messageId', (req: Request, res: Response) => {
+router.post('/chat/read/:messageId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { messageId } = req.params;
     const { userId } = getRequester(req);
@@ -698,12 +793,12 @@ router.post('/chat/read/:messageId', (req: Request, res: Response) => {
   }
 });
 
-// Clear chat conversation between two users
-router.post('/chat/clear', (req: Request, res: Response) => {
+// Clear chat conversation between two users (Protected: Self or Admin only)
+router.post('/chat/clear', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { contactId, userId: bodyUserId } = req.body;
     const { userId: reqUserId } = getRequester(req);
-    const userId = bodyUserId || reqUserId || 'usr_guest';
+    const userId = (req.user!.role === 'admin' && bodyUserId) ? resolveCanonicalUserId(bodyUserId) : reqUserId;
 
     if (!contactId || !userId) {
       return res.status(400).json({ success: false, error: 'contactId and userId are required' });
@@ -721,16 +816,19 @@ router.post('/chat/clear', (req: Request, res: Response) => {
 
 // ---------------- NOTIFICATIONS ENDPOINTS ---------------- //
 
-// Get notifications for a user
-router.get('/notifications/:userId', (req: Request, res: Response) => {
+// Get notifications for a user (Protected: Owner or Admin only)
+router.get('/notifications/:userId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { userId } = req.params;
-    const notifications = db.getUserNotifications(userId);
-    const unreadCount = db.getUnreadNotificationsCount(userId);
+    const targetId = resolveCanonicalUserId(req.params.userId);
+    if (req.user!.role !== 'admin' && targetId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
+    const notifications = db.getUserNotifications(targetId);
+    const unreadCount = db.getUnreadNotificationsCount(targetId);
 
     return res.json({
       success: true,
-      userId,
+      userId: targetId,
       unreadCount,
       count: notifications.length,
       data: notifications
@@ -741,7 +839,7 @@ router.get('/notifications/:userId', (req: Request, res: Response) => {
 });
 
 // Mark single notification as read
-router.post('/notifications/read/:notificationId', (req: Request, res: Response) => {
+router.post('/notifications/read/:notificationId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { notificationId } = req.params;
     const { userId } = getRequester(req);
@@ -752,30 +850,36 @@ router.post('/notifications/read/:notificationId', (req: Request, res: Response)
   }
 });
 
-// Mark all notifications read for a user
-router.post('/notifications/read-all/:userId', (req: Request, res: Response) => {
+// Mark all notifications read for a user (Protected: Owner or Admin only)
+router.post('/notifications/read-all/:userId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { userId } = req.params;
-    const updated = db.markAllNotificationsRead(userId);
+    const targetId = resolveCanonicalUserId(req.params.userId);
+    if (req.user!.role !== 'admin' && targetId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
+    const updated = db.markAllNotificationsRead(targetId);
     return res.json({ success: true, updated });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to mark all notifications read' });
   }
 });
 
-// Clear / Delete all notifications for a user
-router.delete('/notifications/:userId', (req: Request, res: Response) => {
+// Clear / Delete all notifications for a user (Protected: Owner or Admin only)
+router.delete('/notifications/:userId', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { userId } = req.params;
-    db.clearNotifications(userId);
+    const targetId = resolveCanonicalUserId(req.params.userId);
+    if (req.user!.role !== 'admin' && targetId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
+    db.clearNotifications(targetId);
     return res.json({ success: true, message: 'Notifications cleared successfully' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to clear notifications' });
   }
 });
 
-// Trigger a custom notification
-router.post('/notifications/create', (req: Request, res: Response) => {
+// Trigger a custom notification (Admin or self-notification only)
+router.post('/notifications/create', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { userId, type, title, message, mediaId, mediaThumbnail } = req.body;
     const { userId: actorId, userName: actorName } = getRequester(req);
@@ -783,9 +887,13 @@ router.post('/notifications/create', (req: Request, res: Response) => {
     if (!userId || !title || !message) {
       return res.status(400).json({ success: false, error: 'userId, title and message are required' });
     }
+    const targetId = resolveCanonicalUserId(userId);
+    if (req.user!.role !== 'admin' && targetId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
+    }
 
     const notif = db.createNotification({
-      userId,
+      userId: targetId,
       actorId,
       actorName,
       type: type || 'system',
@@ -803,8 +911,8 @@ router.post('/notifications/create', (req: Request, res: Response) => {
 
 // ---------------- MONETIZATION & CREATOR WALLET ENDPOINTS ---------------- //
 
-// Get creator monetization status & wallet balance
-router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (req: Request, res: Response) => {
+// Get creator monetization status & wallet balance (config is public; user wallets require Admin or Owner)
+router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
 
@@ -839,7 +947,19 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
       });
     }
 
-    const monetization = db.getMonetizationData(identifier);
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: 'Authentication required to view wallet and monetization details.' });
+    }
+
+    const targetId = resolveCanonicalUserId(identifier);
+    const isOwner =
+      req.user.id === targetId ||
+      req.user.email?.toLowerCase() === identifier.toLowerCase();
+    if (req.user.role !== 'admin' && !isOwner) {
+      return res.status(403).json({ success: false, error: 'Access denied: You can only view your own wallet and monetization data.' });
+    }
+
+    const monetization = db.getMonetizationData(targetId);
     const admob = db.getAdMobConfig();
 
     return res.json({
@@ -879,14 +999,14 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], (re
   }
 });
 
-// Control / Toggle / Update Monetization for a user (Enable/Disable creator earnings from MastiBase)
+// Control / Toggle / Update Monetization for a user (Admin Only)
 router.post([
   '/monetization/control/:identifier',
   '/monetization/toggle/:identifier',
   '/monetization/:identifier/toggle',
   '/user/:identifier/monetization',
   '/user/:identifier/monetize-toggle'
-], (req: Request, res: Response) => {
+], authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { identifier } = req.params;
     const updatePayload: Record<string, any> = { ...req.body };
@@ -910,19 +1030,43 @@ router.post([
   }
 });
 
-// Request withdrawal / payout
-router.post('/monetization/payout', (req: Request, res: Response) => {
+// Request withdrawal / payout (Strictly self for non-admin; Admin may specify target creator)
+router.post('/monetization/payout', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { userId: rawUserId, email, amount, method, accountInfo, accountHolderName, bankName, accountNumber, ifsc, upiId } = req.body;
-    const reqUser = getRequester(req as any);
-    const targetUserId = (rawUserId && rawUserId !== 'usr_anonymous')
-      ? resolveCanonicalUserId(rawUserId)
-      : (email && email.includes('@'))
-      ? resolveCanonicalUserId(email)
-      : reqUser.userId;
+    const {
+      userId: rawUserId,
+      email,
+      amount,
+      method,
+      accountInfo,
+      accountHolderName,
+      bankName,
+      accountNumber,
+      ifsc,
+      upiId,
+      userName,
+      mastiUserName,
+      userAvatar,
+      avatarUrl,
+      dp,
+      panNumber: rawPanNumber,
+      panCardNumber,
+      panCard,
+      pan,
+      panHolderName,
+      panName
+    } = req.body;
+    const canAdminOverride = req.user!.role === 'admin';
+    const targetUserId = canAdminOverride
+      ? ((rawUserId && rawUserId !== 'usr_anonymous')
+          ? resolveCanonicalUserId(rawUserId)
+          : (email && String(email).includes('@'))
+          ? resolveCanonicalUserId(email)
+          : req.user!.id)
+      : req.user!.id;
 
     if (!targetUserId || targetUserId === 'usr_anonymous') {
-      return res.status(400).json({ success: false, error: 'User identification (userId or email) is required' });
+      return res.status(400).json({ success: false, error: 'User identification is required' });
     }
 
     if (!amount || Number(amount) <= 0) {
@@ -941,6 +1085,18 @@ router.post('/monetization/payout', (req: Request, res: Response) => {
       });
     }
 
+    const rawPan = rawPanNumber ?? panCardNumber ?? panCard ?? pan ?? '';
+    const cleanPan = String(rawPan).trim().toUpperCase().replace(/\s+/g, '');
+    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Valid 10-character PAN Card Number dalein (e.g. ABCDE1234F).'
+      });
+    }
+    const cleanPanHolderName = String(panHolderName ?? panName ?? '').trim();
+    const cleanMastiName = String(userName ?? mastiUserName ?? '').trim();
+    const cleanMastiAvatar = String(userAvatar ?? avatarUrl ?? dp ?? '').trim();
+
     const cleanAccountInfo = typeof accountInfo === 'object' ? JSON.stringify(accountInfo) : String(accountInfo || '');
 
     const payout = db.requestPayout(
@@ -954,6 +1110,10 @@ router.post('/monetization/payout', (req: Request, res: Response) => {
         accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
         ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
         upiId: upiId ? String(upiId).trim() : undefined,
+        panNumber: cleanPan || undefined,
+        panHolderName: cleanPanHolderName || undefined,
+        userName: cleanMastiName || undefined,
+        userAvatar: cleanMastiAvatar || undefined,
       }
     );
     const updatedMonetization = db.getMonetizationData(targetUserId);
@@ -975,7 +1135,9 @@ router.post('/monetization/payout', (req: Request, res: Response) => {
 router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
-    const viewerId = req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id;
+    const viewerId = canAdminDelegate(req)
+      ? (req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id)
+      : req.user?.id;
     if (!mediaId) {
       return res.status(400).json({ success: false, error: 'mediaId is required' });
     }
@@ -994,7 +1156,7 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
 });
 
 // Log, initiate or start a video or audio call with WebRTC support
-router.post(['/call', '/calls'], (req: Request, res: Response) => {
+router.post(['/call', '/calls'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { receiverId, receiverName, callType } = req.body;
     const { userId: callerId, userName: callerName } = getRequester(req);
@@ -1014,13 +1176,14 @@ router.post(['/call', '/calls'], (req: Request, res: Response) => {
 });
 
 // Send WebRTC Signaling payload (SDP Offer, SDP Answer, ICE Candidate)
-router.post(['/call/signal', '/calls/signal'], (req: Request, res: Response) => {
+router.post(['/call/signal', '/calls/signal'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { senderId, receiverId, type, payload } = req.body;
-    if (!senderId || !receiverId || !type || !payload) {
-      return res.status(400).json({ success: false, error: 'senderId, receiverId, type, and payload are required' });
+    const effectiveSender = req.user!.role === 'admin' ? (senderId || req.user!.id) : req.user!.id;
+    if (!receiverId || !type || !payload) {
+      return res.status(400).json({ success: false, error: 'receiverId, type, and payload are required' });
     }
-    const signal = db.addCallSignal(senderId, receiverId, type, payload);
+    const signal = db.addCallSignal(effectiveSender, receiverId, type, payload);
     return res.json({
       success: true,
       message: 'Signaling message sent successfully',
@@ -1033,11 +1196,12 @@ router.post(['/call/signal', '/calls/signal'], (req: Request, res: Response) => 
 });
 
 // Receive pending WebRTC signals for a user (Long-polling / Polling method)
-router.get(['/call/signals/:receiverId', '/call/signals', '/calls/signals/:receiverId', '/calls/signals'], (req: Request, res: Response) => {
+router.get(['/call/signals/:receiverId', '/call/signals', '/calls/signals/:receiverId', '/calls/signals'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const receiverId = req.params.receiverId || (req.query.receiverId as string) || (req.query.my_email as string) || (req.query.email as string);
-    if (!receiverId) {
-      return res.status(400).json({ success: false, error: 'receiverId or email query parameter is required' });
+    const requested = req.params.receiverId || (req.query.receiverId as string) || (req.query.my_email as string) || (req.query.email as string);
+    const receiverId = requested ? resolveCanonicalUserId(requested) : req.user!.id;
+    if (req.user!.role !== 'admin' && receiverId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'Access denied' });
     }
     const signals = db.getCallSignals(receiverId);
     return res.json({
@@ -1052,7 +1216,7 @@ router.get(['/call/signals/:receiverId', '/call/signals', '/calls/signals/:recei
 });
 
 // Update Call status (e.g. connected, ended)
-router.post(['/call/status', '/calls/status'], (req: Request, res: Response) => {
+router.post(['/call/status', '/calls/status'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { callId, status } = req.body;
     if (!callId || !status) {
@@ -1072,7 +1236,7 @@ router.post(['/call/status', '/calls/status'], (req: Request, res: Response) => 
 // ---------------- SUPPORT & HELP TICKETS ENDPOINTS ---------------- //
 
 // Submit a help/support ticket from user
-router.post('/support/ticket', (req: Request, res: Response) => {
+router.post('/support/ticket', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { subject, message, userName, userEmail } = req.body;
     const { userId, userName: reqUserName } = getRequester(req);
@@ -1081,14 +1245,14 @@ router.post('/support/ticket', (req: Request, res: Response) => {
     }
     const ticket = db.createSupportTicket({
       userId,
-      userName: userName || reqUserName || 'User',
-      userEmail,
+      userName: req.user!.role === 'admin' ? (userName || reqUserName || 'User') : req.user!.name,
+      userEmail: req.user!.role === 'admin' ? userEmail : req.user!.email,
       subject,
       message
     });
     return res.status(201).json({
       success: true,
-      message: 'Support ticket submitted and saved successfully. Admin (Rajkali) will review and reply soon.',
+      message: 'Support ticket submitted and saved successfully. Admin will review and reply soon.',
       data: ticket
     });
   } catch (err: any) {
@@ -1096,10 +1260,13 @@ router.post('/support/ticket', (req: Request, res: Response) => {
   }
 });
 
-// Get all support tickets (for Admin / Rajkali)
-router.get('/support/tickets', (req: Request, res: Response) => {
+// Get support tickets (Admin sees all; regular user sees only their own)
+router.get('/support/tickets', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const tickets = db.getSupportTickets();
+    const allTickets = db.getSupportTickets();
+    const tickets = req.user!.role === 'admin'
+      ? allTickets
+      : allTickets.filter((t: any) => t.userId === req.user!.id || t.userEmail === req.user!.email);
     return res.json({
       success: true,
       count: tickets.length,
@@ -1111,7 +1278,7 @@ router.get('/support/tickets', (req: Request, res: Response) => {
 });
 
 // Admin resolve / reply to support ticket
-router.post('/support/resolve/:ticketId', (req: Request, res: Response) => {
+router.post('/support/resolve/:ticketId', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { ticketId } = req.params;
     const { adminReply } = req.body;

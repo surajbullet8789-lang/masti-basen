@@ -108,40 +108,41 @@ const enrichMediaItem = (item: any, req: any) => {
   };
 };
 
-// 1. Upload Media (public, accepts any field name, single or batch, x-api-key or optionalAuth)
-router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequest, res: Response) => {
+// 1. Upload Media (Authenticated via Bearer JWT / Firebase ID token or registered API Key)
+router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const rawFiles = (req.files as Express.Multer.File[]) || [];
     const singleFile = req.file as Express.Multer.File | undefined;
     const allFiles = singleFile ? [singleFile, ...rawFiles] : rawFiles;
 
-    const suppliedUserId = (req.body.userId as string) || (req.body.uid as string) || (req.body.firebaseUid as string) || (req.headers['x-user-id'] as string);
-    const suppliedFirebaseUid = (req.body.firebaseUid as string) || (req.body.uid as string);
-    const isPersonalBearer = req.authMethod === 'bearer' && Boolean(req.user?.id);
-    const rawEmail = (req.body.userEmail as string) || (req.body.email as string) || (isPersonalBearer || !suppliedUserId ? req.user?.email : undefined);
-    let userId = (isPersonalBearer ? req.user!.id : (suppliedUserId || req.user?.id)) || 'usr_anonymous';
-    let userName = (req.body.userName as string) || (req.body.name as string) || (isPersonalBearer || !suppliedUserId ? req.user?.name : undefined) || 'Masti Creator';
-    let userAvatar = (req.body.userAvatar as string) || (req.body.avatarUrl as string) || (isPersonalBearer || !suppliedUserId ? (req.user as any)?.avatarUrl : undefined);
-    let userEmail: string | undefined = undefined;
+    const canAdminDelegate = req.user?.role === 'admin' && req.authMethod === 'apiKey';
+    let userId = req.user!.id;
+    let userName = req.user!.name || 'Masti Creator';
+    let userAvatar = (req.user as any)?.avatarUrl as string | undefined;
+    let userEmail: string | undefined = req.user!.email;
 
-    if ((rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) || (userId && userId !== 'usr_anonymous') || suppliedFirebaseUid) {
-      const cleanEmail = rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')
-        ? rawEmail.trim().toLowerCase()
-        : undefined;
-      const syncedUser = db.resolveOrSyncActor({
-        userId: userId !== 'usr_anonymous' ? userId : undefined,
-        firebaseUid: suppliedFirebaseUid,
-        email: cleanEmail,
-        userName,
-        userAvatar
-      });
-      if (syncedUser) {
-        userId = syncedUser.id;
-        userName = syncedUser.name || userName;
-        userEmail = syncedUser.email || cleanEmail;
-        userAvatar = (syncedUser as any).avatarUrl || userAvatar;
-      } else if (cleanEmail) {
-        userEmail = cleanEmail;
+    if (canAdminDelegate) {
+      const suppliedUserId = (req.body.userId as string) || (req.body.uid as string) || (req.body.firebaseUid as string) || (req.headers['x-user-id'] as string);
+      const suppliedFirebaseUid = (req.body.firebaseUid as string) || (req.body.uid as string);
+      const rawEmail = (req.body.userEmail as string) || (req.body.email as string);
+
+      if ((rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) || (suppliedUserId && suppliedUserId !== 'usr_anonymous') || suppliedFirebaseUid) {
+        const cleanEmail = rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')
+          ? rawEmail.trim().toLowerCase()
+          : undefined;
+        const syncedUser = db.resolveOrSyncActor({
+          userId: suppliedUserId && suppliedUserId !== 'usr_anonymous' ? suppliedUserId : undefined,
+          firebaseUid: suppliedFirebaseUid,
+          email: cleanEmail,
+          userName: (req.body.userName as string) || (req.body.name as string),
+          userAvatar: (req.body.userAvatar as string) || (req.body.avatarUrl as string)
+        });
+        if (syncedUser && (syncedUser.role !== 'admin' || syncedUser.id === req.user!.id)) {
+          userId = syncedUser.id;
+          userName = syncedUser.name || userName;
+          userEmail = syncedUser.email || cleanEmail || userEmail;
+          userAvatar = (syncedUser as any).avatarUrl || userAvatar;
+        }
       }
     }
 
@@ -182,14 +183,6 @@ router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequ
         data: enriched,
         fileUrl: videoUrlLink
       });
-    }
-
-    if (rawEmail && typeof rawEmail === 'string' && rawEmail.includes('@')) {
-      userEmail = rawEmail.trim().toLowerCase();
-      const syncedUser = db.findOrCreateUserByEmail(userEmail, userName, userAvatar);
-      userId = syncedUser.id;
-      userName = syncedUser.name;
-      userAvatar = (syncedUser as any).avatarUrl || userAvatar;
     }
 
     const title = req.body.title || req.body.name || '';
@@ -370,7 +363,7 @@ router.post('/upload', optionalAuth, upload.any(), async (req: AuthenticatedRequ
 // 2. Get All Media (List with filtering, search, pagination, sorting, and userEmail filtering)
 router.get('/folders', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const isGlobal = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isGlobal = req.user?.role === 'admin';
     let folders = db.getAllFoldersWithStats();
     
     if (!isGlobal) {
@@ -415,7 +408,7 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     }
 
     const requestedEmail = (userEmail || email) as string | undefined;
-    const isGlobal = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isGlobal = req.user?.role === 'admin';
 
     if (isGlobal) {
       // Admin sees everything, or filters to targeted user if requested
@@ -466,11 +459,19 @@ router.get('/user/by-email/:email', optionalAuth, (req: AuthenticatedRequest, re
     const type = req.query.type as 'image' | 'video' | 'audio' | undefined;
     const user = db.findUserByEmail(rawEmail);
     const liveProfile = user ? db.getUserSyncedProfile(user.id) : null;
+    const isPrivileged = Boolean(
+      req.user &&
+      (req.user.role === 'admin' ||
+        req.user.email?.toLowerCase() === rawEmail ||
+        (user && req.user.id === user.id))
+    );
 
     const userMedia = db.getAllMedia({
       userEmail: rawEmail,
       mediaType: type
-    }).map(item => enrichMediaItem(item, req));
+    })
+      .filter(item => isPrivileged || item.visibility !== 'private')
+      .map(item => enrichMediaItem(item, req));
 
     const totalVideos = userMedia.filter(m => m.mediaType === 'video').length;
     const totalBytes = userMedia.reduce((sum, m) => sum + (m.fileSize || 0), 0);
@@ -480,17 +481,16 @@ router.get('/user/by-email/:email', optionalAuth, (req: AuthenticatedRequest, re
       user: user ? {
         id: user.id,
         name: user.name,
-        email: user.email,
+        email: isPrivileged ? user.email : undefined,
         avatarUrl: (user as any).avatarUrl || '',
         role: user.role,
-        apiKey: user.apiKey,
+        ...(isPrivileged ? { apiKey: user.apiKey } : {}),
         isVerified: liveProfile?.user?.isVerified ?? Boolean((user as any).isVerified),
         followersCount: liveProfile?.user?.followersCount ?? (user.followersCount || 0),
         followingCount: liveProfile?.user?.followingCount ?? (user.followingCount || 0),
         totalLikesReceived: liveProfile?.user?.totalLikesReceived ?? 0,
         totalViewsReceived: liveProfile?.user?.totalViewsReceived ?? 0
       } : {
-        email: rawEmail,
         name: rawEmail.split('@')[0],
         totalUploads: userMedia.length
       },
@@ -515,7 +515,9 @@ router.get('/search', optionalAuth, (req: AuthenticatedRequest, res: Response) =
     const results = db.getAllMedia({
       search: q,
       mediaType: type
-    }).map(item => enrichMediaItem(item, req));
+    })
+      .filter(item => item.visibility !== 'private' || req.user?.role === 'admin' || (req.user && item.userId === req.user.id))
+      .map(item => enrichMediaItem(item, req));
 
     return res.json({
       success: true,
@@ -538,6 +540,12 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
         error: 'Media item not found'
       });
     }
+    if (item.visibility === 'private' && req.user?.role !== 'admin' && (!req.user || item.userId !== req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: Private media item'
+      });
+    }
 
     return res.json({
       success: true,
@@ -551,11 +559,14 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 // 4.1 Stream Media by ID with real Video Quality (1080p, 720p, 460p, 360p, 260p) support.
 // Each quality is a separately encoded file stored in Masti Base storage; the original is used
 // only for 'auto' or when the requested quality is higher than the source / not yet generated.
-router.get('/stream/:id', (req, res) => {
+router.get('/stream/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const item = db.getMediaById(req.params.id);
     if (!item) {
       return res.status(404).json({ success: false, error: 'Media file not found' });
+    }
+    if (item.visibility === 'private' && req.user?.role !== 'admin' && (!req.user || item.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Access denied: Private media file' });
     }
 
     const host = req.headers['x-forwarded-host'] || req.headers.host;
@@ -592,13 +603,13 @@ router.get('/stream/:id', (req, res) => {
 });
 
 // 4.2 Save a real encoded quality version (260p/360p/460p/720p/1080p) generated by Masti Base
-router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/quality/:quality', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const item = db.getMediaById(req.params.id);
     if (!item || item.mediaType !== 'video') {
       return res.status(404).json({ success: false, error: 'Video not found' });
     }
-    const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+    const isAdmin = req.user?.role === 'admin';
     if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
       return res.status(403).json({ success: false, error: 'Not allowed' });
     }
@@ -623,10 +634,10 @@ router.post('/:id/quality/:quality', optionalAuth, async (req: AuthenticatedRequ
 });
 
 // 4.3 Mark quality generation finished (ready) or failed for a video
-router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/quality-status', authenticate, (req: AuthenticatedRequest, res: Response) => {
   const item = db.getMediaById(req.params.id);
   if (!item) return res.status(404).json({ success: false, error: 'Video not found' });
-  const isAdmin = req.user?.role === 'admin' || req.user?.email === 'rajkalikumar8789@gmail.com';
+  const isAdmin = req.user?.role === 'admin';
   if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
     return res.status(403).json({ success: false, error: 'Not allowed' });
   }
@@ -639,13 +650,17 @@ router.post('/:id/quality-status', optionalAuth, (req: AuthenticatedRequest, res
 });
 
 // 5. Update Media Metadata (Title, Caption, Music/Audio, Tags, Folder, User details)
-router.put('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+router.put('/:id', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const item = db.getMediaById(id);
 
     if (!item) {
       return res.status(404).json({ success: false, error: 'Media file not found' });
+    }
+
+    if (req.user!.role !== 'admin' && item.userId !== req.user!.id) {
+      return res.status(403).json({ success: false, error: 'You do not have permission to edit this media file' });
     }
 
     const { 
@@ -675,7 +690,7 @@ router.put('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     if (thumbnailUrl !== undefined) updates.thumbnailUrl = thumbnailUrl ? String(thumbnailUrl).trim() : undefined;
     if (userName !== undefined) updates.userName = String(userName).trim();
     if (userAvatar !== undefined) updates.userAvatar = String(userAvatar).trim();
-    if (userId !== undefined) updates.userId = String(userId).trim();
+    if (userId !== undefined && req.user!.role === 'admin') updates.userId = String(userId).trim();
 
     // Soundtrack / Audio configuration
     if (music !== undefined) {
@@ -744,7 +759,7 @@ router.put('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
 });
 
 // 5.1 Set Official Poster / Thumbnail for Media (Audio/Video/Image)
-router.post('/:id/poster', optionalAuth, upload.single('poster'), (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/poster', authenticate, upload.single('poster'), (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const item = db.getMediaById(id);
@@ -753,8 +768,7 @@ router.post('/:id/poster', optionalAuth, upload.single('poster'), (req: Authenti
       return res.status(404).json({ success: false, error: 'Media file not found' });
     }
 
-    // Permission check (allow admin, file owner, or guest/demo operations)
-    if (req.user && req.user.role !== 'admin' && item.userId && item.userId !== req.user.id && item.userId !== 'usr_anonymous' && item.userId !== 'demo_admin') {
+    if (req.user!.role !== 'admin' && item.userId !== req.user!.id) {
       return res.status(403).json({
         success: false,
         error: 'You do not have permission to modify this media file'
@@ -860,11 +874,33 @@ router.post('/batch-delete', authenticate, (req: AuthenticatedRequest, res: Resp
   }
 });
 
-// 8. Stats Overview
+// 8. Stats Overview (Strictly scoped to authenticated user; Admin gets global stats)
 router.get('/stats/overview', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = req.user?.role === 'admin' ? undefined : req.user?.id;
-    const stats = db.getStats(userId);
+    if (!req.user) {
+      return res.json({
+        success: true,
+        data: {
+          totalFiles: 0,
+          totalVideos: 0,
+          totalImages: 0,
+          totalBytes: 0,
+          totalUsers: 0,
+          totalLikes: 0,
+          totalComments: 0,
+          totalShares: 0,
+          totalChats: 0,
+          folders: [],
+          tags: []
+        }
+      });
+    }
+    const isAdmin = req.user.role === 'admin';
+    const stats = db.getStats(isAdmin ? undefined : req.user.id);
+    if (!isAdmin) {
+      stats.totalUsers = 1;
+      stats.totalChats = db.getUserChatThreads(req.user.id).length;
+    }
     return res.json({
       success: true,
       data: stats

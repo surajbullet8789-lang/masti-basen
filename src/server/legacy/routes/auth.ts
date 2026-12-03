@@ -3,14 +3,15 @@ import { Router, Response } from '../shims/express';
 import bcrypt from 'bcryptjs';
 import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, JWT_SECRET } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, JWT_SECRET } from '../middleware/auth';
+import { verifyFirebaseIdToken } from '../services/firebaseVerify';
 
 const router = Router();
 
-// Register new user
+// Register new user (strictly standard 'user' role, never 'admin')
 router.post('/register', (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
     if (!name || !email || !password) {
       return res.status(400).json({
@@ -19,14 +20,22 @@ router.post('/register', (req, res) => {
       });
     }
 
-    if (password.length < 6) {
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please enter a valid email address.'
+      });
+    }
+
+    if (String(password).length < 6) {
       return res.status(400).json({
         success: false,
         error: 'Password must be at least 6 characters long.'
       });
     }
 
-    const existing = db.findUserByEmail(email);
+    const existing = db.findUserByEmail(cleanEmail);
     if (existing) {
       return res.status(400).json({
         success: false,
@@ -34,11 +43,16 @@ router.post('/register', (req, res) => {
       });
     }
 
-    const newUser = db.createUser({ name, email, password });
+    const newUser = db.createUser({
+      name: String(name).trim(),
+      email: cleanEmail,
+      password: String(password),
+      role: 'user'
+    });
     const token = jwt.sign(
       { id: newUser.id, email: newUser.email, role: newUser.role },
       JWT_SECRET,
-      { expiresIn: '30d' }
+      { expiresIn: '365d' }
     );
 
     return res.status(201).json({
@@ -62,10 +76,10 @@ router.post('/register', (req, res) => {
   }
 });
 
-// Login
+// Login (requires valid bcrypt passwordHash; never matches empty/placeholder hashes)
 router.post('/login', (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
     if (!email || !password) {
       return res.status(400).json({
@@ -74,15 +88,16 @@ router.post('/login', (req, res) => {
       });
     }
 
-    const user = db.findUserByEmail(email);
-    if (!user) {
+    const cleanEmail = String(email).trim().toLowerCase();
+    const user = db.findUserByEmail(cleanEmail);
+    if (!user || !user.passwordHash || !String(user.passwordHash).startsWith('$2')) {
       return res.status(401).json({
         success: false,
-        error: 'Invalid email or password.'
+        error: 'Invalid email or password. Please sign in with Firebase Auth.'
       });
     }
 
-    const isMatch = bcrypt.compareSync(password, user.passwordHash);
+    const isMatch = bcrypt.compareSync(String(password), user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({
         success: false,
@@ -93,7 +108,7 @@ router.post('/login', (req, res) => {
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '30d' }
+      { expiresIn: '365d' }
     );
 
     return res.json({
@@ -117,32 +132,39 @@ router.post('/login', (req, res) => {
   }
 });
 
-// Google Authentication Route (Instant one-click sync & login)
-router.post('/google', (req, res) => {
+// Google Authentication Route (Requires verified Firebase ID Token — no passwordless email spoofing)
+router.post('/google', async (req, res) => {
   try {
-    const { email, name, googleId } = req.body;
+    const rawToken = req.body?.firebaseIdToken || req.body?.token;
+    if (!rawToken || typeof rawToken !== 'string') {
+      return res.status(401).json({
+        success: false,
+        error: 'Verified Firebase Google token is required.'
+      });
+    }
 
+    const verified = await verifyFirebaseIdToken(rawToken);
+    const firebaseUid = verified.user_id || verified.sub;
+    const email = verified.email;
     if (!email) {
       return res.status(400).json({
         success: false,
-        error: 'Google email is required.'
+        error: 'Google email missing from verified token.'
       });
     }
 
-    let user = db.findUserByEmail(email);
-    if (!user) {
-      user = db.createUser({
-        name: name || email.split('@')[0],
-        email: email,
-        authProvider: 'google',
-        role: 'user'
-      });
-    }
+    const user = db.createUserWithFirebase({
+      firebaseUid,
+      email,
+      name: verified.name || verified.display_name || req.body?.name,
+      avatarUrl: verified.picture || verified.avatar_url,
+      phoneNumber: verified.phone_number
+    });
 
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
+      { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '60d' }
+      { expiresIn: '365d' }
     );
 
     return res.json({
@@ -151,6 +173,7 @@ router.post('/google', (req, res) => {
       token,
       user: {
         id: user.id,
+        firebaseUid: user.firebaseUid,
         name: user.name,
         email: user.email,
         phoneNumber: user.phoneNumber,
@@ -161,45 +184,46 @@ router.post('/google', (req, res) => {
       }
     });
   } catch (err: any) {
-    console.error('Google auth error:', err);
-    return res.status(500).json({
+    return res.status(401).json({
       success: false,
-      error: err.message || 'Server error during Google authentication'
+      error: err?.message || 'Invalid Google Firebase token'
     });
   }
 });
 
-// Phone Number Authentication Route (OTP/Phone Login)
-router.post('/phone', (req, res) => {
+// Phone Number Authentication Route (Requires verified Firebase Phone Auth ID Token)
+router.post('/phone', async (req, res) => {
   try {
-    const { phone, otp, name } = req.body;
+    const rawToken = req.body?.firebaseIdToken || req.body?.token;
+    if (!rawToken || typeof rawToken !== 'string') {
+      return res.status(401).json({
+        success: false,
+        error: 'Verified Firebase Phone Auth token is required.'
+      });
+    }
 
-    if (!phone) {
+    const verified = await verifyFirebaseIdToken(rawToken);
+    const firebaseUid = verified.user_id || verified.sub;
+    const cleanPhone = (verified.phone_number || '').trim();
+    if (!cleanPhone) {
       return res.status(400).json({
         success: false,
-        error: 'Phone number is required.'
+        error: 'Phone number missing from verified Firebase token.'
       });
     }
 
-    // Clean phone number format
-    const cleanPhone = phone.trim();
-    const phoneEmail = `phone_${cleanPhone.replace(/\D/g, '')}@mastibash.local`;
-
-    let user = db.findUserByPhone(cleanPhone) || db.findUserByEmail(phoneEmail);
-    if (!user) {
-      user = db.createUser({
-        name: name || `User ${cleanPhone.slice(-4)}`,
-        email: phoneEmail,
-        phoneNumber: cleanPhone,
-        authProvider: 'phone',
-        role: 'user'
-      });
-    }
+    const phoneEmail = verified.email || `phone_${cleanPhone.replace(/\D/g, '')}@mastibash.local`;
+    const user = db.createUserWithFirebase({
+      firebaseUid,
+      email: phoneEmail,
+      name: req.body?.name || verified.name || `User ${cleanPhone.slice(-4)}`,
+      phoneNumber: cleanPhone
+    });
 
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
+      { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '60d' }
+      { expiresIn: '365d' }
     );
 
     return res.json({
@@ -208,6 +232,7 @@ router.post('/phone', (req, res) => {
       token,
       user: {
         id: user.id,
+        firebaseUid: user.firebaseUid,
         name: user.name,
         email: user.email,
         phoneNumber: user.phoneNumber || cleanPhone,
@@ -218,30 +243,83 @@ router.post('/phone', (req, res) => {
       }
     });
   } catch (err: any) {
-    console.error('Phone auth error:', err);
-    return res.status(500).json({
+    return res.status(401).json({
       success: false,
-      error: err.message || 'Server error during phone authentication'
+      error: err?.message || 'Invalid Firebase phone token'
     });
   }
 });
 
-// Seamless Email Authentication & Sync for Masti Video App
-router.post('/email-sync', (req, res) => {
+// Seamless Email Authentication & Sync (Requires verified Firebase ID Token OR authenticated caller scoped to self/non-admin)
+router.post('/email-sync', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { email, name, username, avatarUrl, userAvatar, userId, bio, socialLinks, followersCount, followingCount } = req.body;
+    const { firebaseIdToken, token: bodyToken, email, name, username, avatarUrl, userAvatar, bio, socialLinks, followersCount, followingCount } = req.body || {};
 
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
-      return res.status(400).json({
+    let verifiedEmail: string | undefined;
+    let verifiedUid: string | undefined;
+    let verifiedName: string | undefined;
+    let verifiedAvatar: string | undefined;
+
+    const rawFbToken = firebaseIdToken || bodyToken;
+    if (rawFbToken && typeof rawFbToken === 'string') {
+      try {
+        const verified = await verifyFirebaseIdToken(rawFbToken);
+        verifiedEmail = verified.email?.toLowerCase();
+        verifiedUid = verified.user_id || verified.sub;
+        verifiedName = verified.name || verified.display_name;
+        verifiedAvatar = verified.picture || verified.avatar_url;
+      } catch (verifyErr: any) {
+        return res.status(401).json({
+          success: false,
+          error: verifyErr?.message || 'Invalid Firebase ID token'
+        });
+      }
+    }
+
+    if (!verifiedUid && !req.user) {
+      return res.status(401).json({
         success: false,
-        error: 'Valid email address is required (e.g., user@gmail.com).'
+        error: 'Authentication required. Sign in with Firebase or provide a valid API key.'
       });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const displayName = name || cleanEmail.split('@')[0];
-    const effectiveAvatar = avatarUrl !== undefined ? avatarUrl : userAvatar;
-    const user = db.findOrCreateUserByEmail(cleanEmail, displayName, effectiveAvatar);
+    const cleanEmail = verifiedEmail || (email && typeof email === 'string' && email.includes('@') ? email.trim().toLowerCase() : undefined);
+    if (!cleanEmail) {
+      return res.status(400).json({
+        success: false,
+        error: 'Valid email address is required.'
+      });
+    }
+
+    const isAdminCaller = req.user?.role === 'admin';
+    const isSelfCaller = req.user?.email?.toLowerCase() === cleanEmail;
+    if (!verifiedUid && !isAdminCaller && !isSelfCaller) {
+      return res.status(403).json({
+        success: false,
+        error: 'Permission denied: you can only sync your own account.'
+      });
+    }
+
+    // Prevent API-key app sync from impersonating or extracting admin credentials
+    const existingTarget = db.findUserByEmail(cleanEmail);
+    if (existingTarget?.role === 'admin' && !verifiedUid && !(req.authMethod === 'bearer' && isSelfCaller)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Admin accounts require direct Firebase authentication.'
+      });
+    }
+
+    const displayName = name || verifiedName || cleanEmail.split('@')[0];
+    const effectiveAvatar = avatarUrl !== undefined ? avatarUrl : (userAvatar !== undefined ? userAvatar : verifiedAvatar);
+    const user = verifiedUid
+      ? db.createUserWithFirebase({
+          firebaseUid: verifiedUid,
+          email: cleanEmail,
+          name: displayName,
+          avatarUrl: effectiveAvatar,
+          username
+        })
+      : db.findOrCreateUserByEmail(cleanEmail, displayName, effectiveAvatar);
 
     db.syncUserFromApp({
       userId: user.id,
@@ -259,7 +337,7 @@ router.post('/email-sync', (req, res) => {
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '90d' }
+      { expiresIn: '365d' }
     );
 
     return res.json({
@@ -291,13 +369,20 @@ router.post('/email-sync', (req, res) => {
   }
 });
 
-// Alias: /api/auth/masti-user
-router.post('/masti-user', (req, res) => {
-  const { email, name, username, avatarUrl, userAvatar, userId, bio, socialLinks, followersCount, followingCount } = req.body;
+// Alias: /api/auth/masti-user (Protected)
+router.post('/masti-user', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  const { email, name, username, avatarUrl, userAvatar, userId, bio, socialLinks, followersCount, followingCount } = req.body || {};
   const effectiveAvatar = avatarUrl !== undefined ? avatarUrl : userAvatar;
+  const isAdminCaller = req.user?.role === 'admin';
+
   if (!email && userId) {
+    const targetId = isAdminCaller ? String(userId) : req.user!.id;
+    const targetUser = db.findUserByIdentifier(targetId);
+    if (targetUser?.role === 'admin' && req.user!.id !== targetUser.id) {
+      return res.status(403).json({ success: false, error: 'Cannot sync admin account with this credential.' });
+    }
     const synced = db.syncUserFromApp({
-      userId,
+      userId: targetId,
       username,
       userName: name || 'Masti User',
       userAvatar: effectiveAvatar,
@@ -313,6 +398,15 @@ router.post('/masti-user', (req, res) => {
     return res.status(400).json({ success: false, error: 'Email or userId is required' });
   }
   const cleanEmail = String(email).trim().toLowerCase();
+  const isSelf = req.user?.email?.toLowerCase() === cleanEmail;
+  if (!isAdminCaller && !isSelf) {
+    return res.status(403).json({ success: false, error: 'Permission denied: you can only sync your own email.' });
+  }
+  const existingTarget = db.findUserByEmail(cleanEmail);
+  if (existingTarget?.role === 'admin' && !(req.authMethod === 'bearer' && isSelf)) {
+    return res.status(403).json({ success: false, error: 'Admin accounts require direct Firebase sign-in.' });
+  }
+
   const user = db.findOrCreateUserByEmail(cleanEmail, name, effectiveAvatar);
   const synced = db.syncUserFromApp({
     userId: user.id,
@@ -325,7 +419,7 @@ router.post('/masti-user', (req, res) => {
     followersCount: followersCount !== undefined && Number.isFinite(Number(followersCount)) ? Number(followersCount) : undefined,
     followingCount: followingCount !== undefined && Number.isFinite(Number(followingCount)) ? Number(followingCount) : undefined,
   });
-  const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '90d' });
+  const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '365d' });
   return res.json({
     success: true,
     token,
@@ -345,32 +439,69 @@ router.post('/masti-user', (req, res) => {
   });
 });
 
-// Firebase Login & Sync Endpoint (Single Source of Truth for Masti Video)
-router.post('/firebase-login', (req, res) => {
+// Check whether an email already has saved MastiBase data (for deleted Firebase account recovery)
+router.post('/check-recovery', (req, res) => {
   try {
-    const { firebaseIdToken, token, firebaseUid, email, name, avatarUrl, phoneNumber, username } = req.body;
+    const cleanEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return res.status(400).json({ success: false, error: 'Valid email is required.' });
+    }
+    const existing = db.findUserByEmail(cleanEmail);
+    return res.json({
+      success: true,
+      existsInDb: Boolean(existing)
+    });
+  } catch {
+    return res.status(500).json({ success: false, error: 'Failed to check account recovery status.' });
+  }
+});
+
+// Firebase Login & Sync Endpoint (Requires verified Firebase ID Token, or authenticated admin x-api-key for non-admin sync)
+router.post('/firebase-login', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { firebaseIdToken, token, firebaseUid, email, name, avatarUrl, phoneNumber, username } = req.body || {};
 
     let targetUid = firebaseUid;
     let targetEmail = email;
     let targetName = name;
     let targetAvatar = avatarUrl;
     let targetPhone = phoneNumber;
-    let targetUsername = username;
+    const targetUsername = username;
+    let hasVerifiedFirebaseToken = false;
 
     const rawToken = firebaseIdToken || token;
     if (rawToken && typeof rawToken === 'string') {
       try {
-        const decoded = jwt.decode(rawToken, { complete: true }) as any;
-        if (decoded && decoded.payload) {
-          const payload = decoded.payload;
-          targetUid = targetUid || payload.user_id || payload.sub || payload.uid;
-          targetEmail = targetEmail || payload.email;
-          targetName = targetName || payload.name || payload.display_name;
-          targetAvatar = targetAvatar || payload.picture || payload.avatar_url;
-          targetPhone = targetPhone || payload.phone_number;
-        }
-      } catch {
-        // Continue with body params
+        const verifiedPayload = await verifyFirebaseIdToken(rawToken);
+        targetUid = verifiedPayload.user_id || verifiedPayload.sub;
+        targetEmail = verifiedPayload.email || targetEmail;
+        targetName = verifiedPayload.name || verifiedPayload.display_name || targetName;
+        targetAvatar = verifiedPayload.picture || verifiedPayload.avatar_url || targetAvatar;
+        targetPhone = verifiedPayload.phone_number || targetPhone;
+        hasVerifiedFirebaseToken = true;
+      } catch (verifyErr: any) {
+        return res.status(401).json({
+          success: false,
+          error: verifyErr?.message || 'Invalid or expired Firebase ID token.'
+        });
+      }
+    }
+
+    if (!hasVerifiedFirebaseToken) {
+      const isTrustedAdminApiKey = req.user?.role === 'admin' && req.authMethod === 'apiKey';
+      if (!isTrustedAdminApiKey) {
+        return res.status(401).json({
+          success: false,
+          error: 'Verified Firebase ID token is required to sign in.'
+        });
+      }
+      const existingByEmail = targetEmail ? db.findUserByEmail(String(targetEmail).trim().toLowerCase()) : undefined;
+      const existingByUid = targetUid ? db.findUserByIdentifier(String(targetUid).trim()) : undefined;
+      if (existingByEmail?.role === 'admin' || existingByUid?.role === 'admin') {
+        return res.status(403).json({
+          success: false,
+          error: 'Admin login requires direct Firebase ID token verification.'
+        });
       }
     }
 
@@ -382,6 +513,12 @@ router.post('/firebase-login', (req, res) => {
     }
 
     const effectiveUid = targetUid || `fb_${(targetEmail || '').replace(/[^a-zA-Z0-9]/g, '_')}`;
+    const existingBeforeSync = targetEmail ? db.findUserByEmail(String(targetEmail).trim().toLowerCase()) : undefined;
+    const wasRecoveredFromDeletedFirebase = Boolean(
+      existingBeforeSync &&
+      existingBeforeSync.firebaseUid &&
+      existingBeforeSync.firebaseUid !== effectiveUid
+    );
 
     const user = db.createUserWithFirebase({
       firebaseUid: effectiveUid,
@@ -392,20 +529,24 @@ router.post('/firebase-login', (req, res) => {
       username: targetUsername
     });
 
+    const synced = db.getUserSyncedProfile(user.id);
     const authToken = jwt.sign(
       { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '90d' }
+      { expiresIn: '365d' }
     );
 
     return res.json({
       success: true,
-      message: 'Firebase user authenticated and mapped to permanent MastiBase identity',
+      recoveredAccount: wasRecoveredFromDeletedFirebase,
+      message: wasRecoveredFromDeletedFirebase
+        ? 'Welcome back! Your Firebase login was re-linked and all existing MastiBase data was recovered.'
+        : 'Firebase user authenticated and mapped to permanent MastiBase identity',
       token: authToken,
       mastiBaseUserId: user.id,
       user: {
-        id: user.id, // MastiBase permanent userId (single source of truth)
-        firebaseUid: user.firebaseUid, // Firebase auth UID
+        id: user.id,
+        firebaseUid: user.firebaseUid,
         username: user.username,
         name: user.name,
         email: user.email,
@@ -415,10 +556,10 @@ router.post('/firebase-login', (req, res) => {
         socialLinks: (user as any).socialLinks || {},
         role: user.role,
         apiKey: user.apiKey,
-        followersCount: user.followersCount || db.getFollowers(user.id).length,
-        followingCount: user.followingCount || db.getFollowing(user.id).length,
-        totalLikes: user.totalLikes || 0,
-        totalVideos: user.totalVideos || 0,
+        followersCount: synced?.user?.followersCount ?? user.followersCount ?? 0,
+        followingCount: synced?.user?.followingCount ?? user.followingCount ?? 0,
+        totalLikes: synced?.user?.totalLikesReceived ?? user.totalLikes ?? 0,
+        totalVideos: synced?.user?.totalUploads ?? user.totalVideos ?? 0,
         isVerified: user.isVerified || false,
         privacySettings: user.privacySettings,
         notificationSettings: user.notificationSettings,
@@ -436,11 +577,12 @@ router.post('/firebase-sync', (req, res) => {
   return (router as any).handle({ ...req, url: '/firebase-login' }, res);
 });
 
-// Get Quick API Key for Replit & APK Connect
-router.get('/quick-key', (req, res) => {
-  const allUsers = db.getUsers();
-  const admin = allUsers.find(u => u.role === 'admin') || allUsers[0];
-  const apiKey = admin?.apiKey || 'mb_live_master_rajkali_2026';
+// Get personal Quick API Key for the currently authenticated user only
+router.get('/quick-key', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, error: 'Unauthorized' });
+  }
+  const apiKey = req.user.apiKey || '';
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
   const baseUrl = host ? `${proto}://${host}` : '';

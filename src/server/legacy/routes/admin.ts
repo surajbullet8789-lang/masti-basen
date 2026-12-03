@@ -61,8 +61,58 @@ router.get('/users', authenticate, requireAdmin, (_req: AuthenticatedRequest, re
   }
 });
 
+// Self-scoped Personal Admin Console for ANY logged-in Gmail user (strictly isolated to own account)
+router.get('/my-console', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+    const overview = db.getSelfAdminOverview(req.user.id);
+    return res.json({
+      success: true,
+      data: overview
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Failed to fetch personal console overview' });
+  }
+});
+
+// Self-scoped Identity & DP Editor (any authenticated user updates ONLY their own profile, never role)
+router.post('/self-identity', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+    const { newUserId, name, username, avatarUrl, bio } = req.body || {};
+    const result = db.updateUserIdentity(req.user.id, { newUserId, name, username, avatarUrl, bio });
+    if (!result.success || !result.user) {
+      return res.status(result.error === 'User not found' ? 404 : 400).json({
+        success: false,
+        error: result.error || 'Failed to update your profile identity'
+      });
+    }
+
+    const updatedUser = result.user;
+    const token = jwt.sign(
+      { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
+      JWT_SECRET,
+      { expiresIn: '365d' }
+    );
+
+    return res.json({
+      success: true,
+      message: 'Aapka User ID aur DP successfully update ho gaya!',
+      data: updatedUser,
+      user: updatedUser,
+      token
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to update profile identity' });
+  }
+});
+
 // Update User Verification (Blue Tick) Status
-router.post('/users/:id/verification', authenticate, (req: AuthenticatedRequest, res: Response) => {
+router.post('/users/:id/verification', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { isVerified } = req.body;
@@ -122,7 +172,7 @@ router.post('/users/:id/identity', authenticate, requireAdmin, (req: Authenticat
       ? jwt.sign(
           { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
           JWT_SECRET,
-          { expiresIn: '60d' }
+          { expiresIn: '365d' }
         )
       : undefined;
 
@@ -199,11 +249,18 @@ router.get('/payouts', authenticate, (req: AuthenticatedRequest, res: Response) 
 
     const isAdmin = req.user.role === 'admin';
     const allPayouts = db.getPayouts();
+    const myEmailLower = req.user.email ? req.user.email.toLowerCase() : '';
     
-    // Filter payouts based on role
+    // Filter payouts strictly based on role
     const filteredPayouts = isAdmin 
       ? allPayouts 
-      : allPayouts.filter(p => p.userId === req.user!.id || p.userId === req.user!.email);
+      : allPayouts.filter(p =>
+          p.userId === req.user!.id ||
+          (myEmailLower && (
+            String(p.userId || '').toLowerCase() === myEmailLower ||
+            String(p.userEmail || '').toLowerCase() === myEmailLower
+          ))
+        );
 
     const payouts = filteredPayouts.map(p => {
       const user = db.findUserById(p.userId) || db.findUserByEmail(p.userId);
@@ -309,6 +366,37 @@ router.post('/payouts/example', authenticate, requireAdmin, (_req: Authenticated
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to create example payout request' });
   }
+});
+
+// Permanent Non-Deletable Transaction History (Admin sees all grouped/chronological, users see strictly own approved ledger)
+router.get('/transaction-history', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
+    }
+    const history = db.getTransactionHistory(req.user);
+    return res.json({
+      success: true,
+      data: history
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to fetch permanent transaction history' });
+  }
+});
+
+// Explicitly block ANY deletion of permanent transaction history
+router.delete('/transaction-history', authenticate, (_req: AuthenticatedRequest, res: Response) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Permanent transaction history cannot be deleted.'
+  });
+});
+
+router.delete('/transaction-history/:id', authenticate, (_req: AuthenticatedRequest, res: Response) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Permanent transaction history cannot be deleted.'
+  });
 });
 
 export default router;
