@@ -820,9 +820,21 @@ export const api = {
   },
 
   deleteUser: async (userId: string) => {
-    const res = await apiFetch(`/api/admin/users/${userId}`, {
+    const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
       method: 'DELETE',
       headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  bulkDeleteUsers: async (userIds: string[]) => {
+    const res = await apiFetch('/api/admin/users/bulk-delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ userIds })
     });
     return parseSafeJson(res);
   },
