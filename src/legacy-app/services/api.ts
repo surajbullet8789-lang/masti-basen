@@ -4,15 +4,80 @@ import { apiUrl, getApiBaseUrl, setCustomServerUrl, getEffectiveApiBaseUrl, test
 
 export { apiUrl, getApiBaseUrl, setCustomServerUrl, getEffectiveApiBaseUrl, testServerConnection, DEFAULT_MASTI_API_KEY, DEFAULT_MASTI_CLOUD_URL, MASTER_ADMIN_EMAIL };
 
-const apiFetch = (input: string, init?: RequestInit) => {
-  const customInit = init ? { ...init } : {};
-  const headers = new Headers(customInit.headers || {});
-  if (!headers.has('x-api-key')) {
+let activeTokenRefreshPromise: Promise<string | null> | null = null;
+
+const refreshMastiTokenFromFirebase = async (): Promise<string | null> => {
+  if (typeof window === 'undefined') return null;
+  if (activeTokenRefreshPromise) return activeTokenRefreshPromise;
+
+  activeTokenRefreshPromise = (async () => {
+    try {
+      const { auth } = await import('../../lib/firebase');
+      const fbUser = auth.currentUser;
+      if (!fbUser) return null;
+      const firebaseIdToken = await fbUser.getIdToken(true);
+      if (!firebaseIdToken) return null;
+      const res = await fetch(apiUrl('/api/auth/firebase-login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firebaseIdToken,
+          email: fbUser.email || undefined,
+          name: fbUser.displayName || undefined,
+          avatarUrl: fbUser.photoURL || undefined,
+          phoneNumber: fbUser.phoneNumber || undefined
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data?.token && data?.user) {
+        localStorage.setItem('mb_token', data.token);
+        if (data.user.apiKey) {
+          localStorage.setItem('mb_api_key', data.user.apiKey);
+        }
+        window.dispatchEvent(new CustomEvent('mb-session-refreshed', { detail: { token: data.token, user: data.user } }));
+        return data.token as string;
+      }
+    } catch {
+      // Ignore silent refresh failure cleanly
+    } finally {
+      activeTokenRefreshPromise = null;
+    }
+    return null;
+  })();
+
+  return activeTokenRefreshPromise;
+};
+
+const apiFetch = async (input: string, init?: RequestInit) => {
+  const buildInit = (overrideToken?: string) => {
+    const customInit = init ? { ...init } : {};
+    const headers = new Headers(customInit.headers || {});
     const savedApiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
-    headers.set('x-api-key', savedApiKey || DEFAULT_MASTI_API_KEY);
+    if (!headers.has('x-api-key') && savedApiKey) {
+      headers.set('x-api-key', savedApiKey);
+    }
+    const token = overrideToken || (typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null);
+    if ((overrideToken || !headers.has('Authorization')) && token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    customInit.headers = headers;
+    return customInit;
+  };
+
+  const response = await fetch(apiUrl(input), buildInit());
+  const isAuthEndpoint =
+    input.includes('/api/auth/firebase-login') ||
+    input.includes('/api/auth/login') ||
+    input.includes('/api/auth/register');
+
+  if (response.status === 401 && !isAuthEndpoint && typeof window !== 'undefined') {
+    const refreshedToken = await refreshMastiTokenFromFirebase();
+    if (refreshedToken) {
+      return fetch(apiUrl(input), buildInit(refreshedToken));
+    }
   }
-  customInit.headers = headers;
-  return fetch(apiUrl(input), customInit);
+
+  return response;
 };
 
 const parseSafeJson = async (res: Response) => {
@@ -26,11 +91,13 @@ const parseSafeJson = async (res: Response) => {
 
 const getAuthHeaders = () => {
   const token = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
-  const apiKey = (typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null) || DEFAULT_MASTI_API_KEY;
+  const apiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-api-key': apiKey
+    'Content-Type': 'application/json'
   };
+  if (apiKey) {
+    headers['x-api-key'] = apiKey;
+  }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -125,10 +192,12 @@ export const api = {
 
       const xhr = new XMLHttpRequest();
       const token = typeof window !== 'undefined' ? localStorage.getItem('mb_token') : null;
-      const apiKey = (typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null) || DEFAULT_MASTI_API_KEY;
+      const apiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
 
       xhr.open('POST', apiUrl('/api/v1/media/upload'));
-      xhr.setRequestHeader('x-api-key', apiKey);
+      if (apiKey) {
+        xhr.setRequestHeader('x-api-key', apiKey);
+      }
       if (token) {
         xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       }
@@ -558,7 +627,7 @@ export const api = {
   syncUserByEmail: async (data: { email: string; name?: string; avatarUrl?: string; bio?: string }) => {
     const res = await apiFetch('/api/auth/email-sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify(data)
     });
     return res.json();
@@ -678,6 +747,10 @@ export const api = {
     accountNumber?: string;
     ifsc?: string;
     upiId?: string;
+    panNumber?: string;
+    panHolderName?: string;
+    userName?: string;
+    userAvatar?: string;
   }) => {
     const res = await apiFetch('/api/v1/social/monetization/payout', {
       method: 'POST',
@@ -753,6 +826,34 @@ export const api = {
         ...getAuthHeaders()
       },
       body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
+  },
+
+  getMyConsoleData: async () => {
+    const res = await apiFetch('/api/admin/my-console', {
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  updateSelfIdentity: async (
+    payload: { newUserId?: string; name?: string; username?: string; avatarUrl?: string; bio?: string }
+  ) => {
+    const res = await apiFetch('/api/admin/self-identity', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
+  },
+
+  getTransactionHistory: async () => {
+    const res = await apiFetch('/api/admin/transaction-history', {
+      headers: getAuthHeaders()
     });
     return parseSafeJson(res);
   },
