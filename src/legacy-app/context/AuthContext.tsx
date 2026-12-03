@@ -147,6 +147,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return runner;
   };
 
+  const parseJsonResponse = async (res: Response): Promise<any> => {
+    const text = await res.text().catch(() => '');
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return {
+        success: false,
+        error: `Server returned non-JSON response (HTTP ${res.status})`
+      };
+    }
+  };
+
   const fetchCurrentUserStatus = async (authToken: string): Promise<'ok' | 'unauthorized' | 'error'> => {
     try {
       const savedApiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
@@ -157,7 +169,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         if (data.success && data.user) {
           persistSession(authToken, data.user);
           return 'ok';
@@ -261,18 +273,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const parseJsonResponse = async (res: Response): Promise<any> => {
-    const text = await res.text();
-    try {
-      return text ? JSON.parse(text) : {};
-    } catch {
-      return {
-        success: false,
-        error: `Server returned non-JSON response (HTTP ${res.status})`
-      };
-    }
-  };
-
   const loginWithFirebase = async (
     firebaseIdToken: string,
     email?: string,
@@ -315,7 +315,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({ email })
       });
       if (!res.ok) return false;
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       return Boolean(data?.existsInDb);
     } catch {
       return false;
