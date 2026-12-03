@@ -252,7 +252,7 @@ export const api = {
           tags
         })
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       return data;
     } catch (err: any) {
       return { success: false, error: err.message || 'Failed to upload video link' };
@@ -273,21 +273,21 @@ export const api = {
     const res = await apiFetch(`/api/v1/media?${query.toString()}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getFolders: async () => {
     const res = await apiFetch('/api/v1/media/folders', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getMediaById: async (id: string) => {
     const res = await apiFetch(`/api/v1/media/${id}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateMedia: async (id: string, data: Partial<MediaFile>) => {
@@ -296,7 +296,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify(data)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   setMediaPoster: async (id: string, poster: File | string | null) => {
@@ -315,10 +315,10 @@ export const api = {
           body: formData
         });
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
+          const errData = await parseSafeJson(res).catch(() => ({}));
           return { success: false, error: errData.error || `Server responded with status ${res.status}` };
         }
-        return await res.json();
+        return await parseSafeJson(res);
       } else {
         const headers: Record<string, string> = {
           'Content-Type': 'application/json'
@@ -332,10 +332,10 @@ export const api = {
           body: JSON.stringify({ posterUrl: poster })
         });
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
+          const errData = await parseSafeJson(res).catch(() => ({}));
           return { success: false, error: errData.error || `Server responded with status ${res.status}` };
         }
-        return await res.json();
+        return await parseSafeJson(res);
       }
     } catch (e: any) {
       console.error('setMediaPoster error:', e?.message || 'Failed to update poster');
@@ -348,7 +348,7 @@ export const api = {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   batchDeleteMedia: async (ids: string[]) => {
@@ -357,14 +357,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ ids })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getStats: async () => {
     const res = await apiFetch('/api/v1/media/stats/overview', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // API Keys
@@ -372,7 +372,7 @@ export const api = {
     const res = await apiFetch('/api/v1/keys', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   createApiKey: async (name: string) => {
@@ -381,7 +381,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ name })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   deleteApiKey: async (id: string) => {
@@ -389,7 +389,7 @@ export const api = {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // Admin
@@ -416,21 +416,21 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ mediaId, userId, userName })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getMediaLikes: async (mediaId: string) => {
     const res = await apiFetch(`/api/v1/social/like/${mediaId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getUserLikedMediaIds: async (userId: string) => {
     const res = await apiFetch(`/api/v1/social/likes/user/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   addComment: async (mediaId: string, text: string, userId?: string, userName?: string, userAvatar?: string) => {
@@ -439,14 +439,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ mediaId, text, userId, userName, userAvatar })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getComments: async (mediaId: string) => {
     const res = await apiFetch(`/api/v1/social/comment/${mediaId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   deleteComment: async (commentId: string, userId?: string) => {
@@ -455,7 +455,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ userId })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   recordShare: async (mediaId: string, platform?: string, shareUrl?: string, userId?: string) => {
@@ -464,14 +464,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ mediaId, platform, shareUrl, userId })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getShares: async (mediaId: string) => {
     const res = await apiFetch(`/api/v1/social/share/${mediaId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   toggleBookmark: async (mediaId: string, userId?: string) => {
@@ -480,14 +480,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ mediaId, userId })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getUserBookmarks: async (emailOrUserId: string) => {
     const res = await apiFetch(`/api/v1/social/bookmarks/${encodeURIComponent(emailOrUserId)}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // WebRTC Audio / Video Calling APIs
@@ -497,7 +497,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ receiverId, receiverName, callType })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   sendCallSignal: async (senderId: string, receiverId: string, type: 'offer' | 'answer' | 'candidate', payload: any) => {
@@ -506,14 +506,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ senderId, receiverId, type, payload })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getCallSignals: async (receiverId: string) => {
     const res = await apiFetch(`/api/v1/social/call/signals/${encodeURIComponent(receiverId)}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateCallStatus: async (callId: string, status: 'connected' | 'ended' | 'rejected') => {
@@ -522,7 +522,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ callId, status })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   toggleFollow: async (followingId: string, followingName?: string, followerId?: string, followerName?: string) => {
@@ -531,21 +531,21 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ followingId, followingName, followerId, followerName })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getFollowers: async (userId: string) => {
     const res = await apiFetch(`/api/v1/social/followers/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getFollowing: async (userId: string) => {
     const res = await apiFetch(`/api/v1/social/following/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   sendChatMessage: async (params: { receiverId: string; message: string; senderId?: string; senderName?: string; receiverName?: string; mediaUrl?: string; mediaType?: MediaType }) => {
@@ -554,21 +554,21 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify(params)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getChatConversation: async (user1: string, user2: string) => {
     const res = await apiFetch(`/api/v1/social/chat/conversation?user1=${encodeURIComponent(user1)}&user2=${encodeURIComponent(user2)}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getUserChatThreads: async (userId: string) => {
     const res = await apiFetch(`/api/v1/social/chat/threads/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   clearChatConversation: async (userId: string, contactId: string) => {
@@ -580,21 +580,21 @@ export const api = {
       },
       body: JSON.stringify({ userId, contactId })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getCreators: async () => {
     const res = await apiFetch('/api/v1/social/creators', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getSocialStats: async () => {
     const res = await apiFetch('/api/v1/social/stats', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   syncUserFromApp: async (userData: {
@@ -614,14 +614,14 @@ export const api = {
       },
       body: JSON.stringify(userData)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getUserSyncedProfile: async (userId: string) => {
     const res = await apiFetch(`/api/v1/social/user/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   syncUserByEmail: async (data: { email: string; name?: string; avatarUrl?: string; bio?: string }) => {
@@ -630,7 +630,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify(data)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getMediaByUserEmail: async (email: string, mediaType?: MediaType) => {
@@ -640,7 +640,7 @@ export const api = {
     const res = await apiFetch(`/api/v1/media?${query.toString()}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // Notifications API
@@ -648,7 +648,7 @@ export const api = {
     const res = await apiFetch(`/api/v1/social/notifications/${userId}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   markNotificationRead: async (notificationId: string) => {
@@ -656,7 +656,7 @@ export const api = {
       method: 'POST',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   markAllNotificationsRead: async (userId: string) => {
@@ -664,7 +664,7 @@ export const api = {
       method: 'POST',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   clearNotifications: async (userId: string) => {
@@ -672,7 +672,7 @@ export const api = {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // Support & Help Tickets API
@@ -680,7 +680,7 @@ export const api = {
     const res = await apiFetch('/api/v1/social/support/tickets', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   submitSupportTicket: async (data: { subject: string; message: string; userName?: string; userEmail?: string }) => {
@@ -692,7 +692,7 @@ export const api = {
       },
       body: JSON.stringify(data)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   resolveSupportTicket: async (ticketId: string, adminReply: string) => {
@@ -704,7 +704,7 @@ export const api = {
       },
       body: JSON.stringify({ adminReply })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   // Monetization API
@@ -712,7 +712,7 @@ export const api = {
     const res = await apiFetch(`/api/v1/social/monetization/${identifier}`, {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateMonetizationControl: async (identifier: string, data: {
@@ -734,7 +734,7 @@ export const api = {
       },
       body: JSON.stringify(data)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   requestPayout: async (data: {
@@ -760,19 +760,63 @@ export const api = {
       },
       body: JSON.stringify(data)
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
-  recordView: async (mediaId: string, viewerId?: string) => {
+  recordView: async (
+    mediaId: string,
+    viewerId?: string,
+    telemetry?: {
+      watchTimeSec?: number;
+      durationSec?: number;
+      completionRate?: number;
+      replayed?: boolean;
+      loopCount?: number;
+      skipped?: boolean;
+    }
+  ) => {
     const res = await apiFetch('/api/v1/social/view', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders()
       },
-      body: JSON.stringify({ mediaId, viewerId })
+      body: JSON.stringify({ mediaId, viewerId, ...(telemetry || {}) })
     });
-    return res.json();
+    return parseSafeJson(res);
+  },
+
+  recordWatchTelemetry: async (
+    mediaId: string,
+    viewerId?: string,
+    telemetry?: {
+      watchTimeSec?: number;
+      durationSec?: number;
+      completionRate?: number;
+      replayed?: boolean;
+      loopCount?: number;
+      skipped?: boolean;
+    }
+  ) => {
+    const res = await apiFetch('/api/v1/social/watch', {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ mediaId, viewerId, ...(telemetry || {}) })
+    });
+    return parseSafeJson(res);
+  },
+
+  getVideoFeed: async (mode: 'for_you' | 'following' | 'latest' = 'for_you', limit: number = 0, page: number = 1) => {
+    const params = new URLSearchParams({ mode, page: String(page) });
+    if (limit > 0) params.set('limit', String(limit));
+    const res = await apiFetch(`/api/videos/feed?${params.toString()}`, {
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
   },
 
   deleteUser: async (userId: string) => {
@@ -780,7 +824,7 @@ export const api = {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   purgeFakeUsers: async () => {
@@ -788,7 +832,7 @@ export const api = {
       method: 'POST',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateUserVerification: async (userId: string, isVerified: boolean) => {
@@ -800,7 +844,7 @@ export const api = {
       },
       body: JSON.stringify({ isVerified })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updateUserAvatar: async (userId: string, avatarUrl: string) => {
@@ -896,7 +940,7 @@ export const api = {
     const res = await apiFetch('/api/admin/promotions', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updatePromotionRequest: async (id: string, status: 'approved' | 'rejected') => {
@@ -908,14 +952,14 @@ export const api = {
       },
       body: JSON.stringify({ status })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   getPayoutRequests: async () => {
     const res = await apiFetch('/api/admin/payouts', {
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   updatePayoutStatus: async (id: string, status: 'completed' | 'rejected', transactionRef?: string) => {
@@ -927,7 +971,7 @@ export const api = {
       },
       body: JSON.stringify({ status, transactionRef })
     });
-    return res.json();
+    return parseSafeJson(res);
   },
 
   deletePayoutRequest: async (id: string) => {
@@ -935,7 +979,7 @@ export const api = {
       method: 'DELETE',
       headers: getAuthHeaders()
     });
-    return res.json();
+    return parseSafeJson(res);
   }
 };
 
