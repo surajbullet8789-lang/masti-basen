@@ -1219,19 +1219,160 @@ class Database {
   }
 
   deleteUser(userId: string): boolean {
-    const initialLen = this.data.users.length;
-    this.data.users = this.data.users.filter(u => u.id !== userId);
-    this.data.api_keys = this.data.api_keys.filter(k => k.userId !== userId);
-    this.data.chats = this.data.chats.filter(c => c.senderId !== userId && c.receiverId !== userId);
-    this.data.notifications = this.data.notifications.filter(n => n.userId !== userId);
-    this.data.likes = this.data.likes.filter(l => l.userId !== userId);
-    this.data.follows = this.data.follows.filter(f => f.followerId !== userId && f.followingId !== userId);
-    
-    if (this.data.users.length !== initialLen) {
-      this.persist();
-      return true;
+    const result = this.bulkDeleteUsers([userId]);
+    return result.deletedCount > 0 || result.removedMedia > 0;
+  }
+
+  bulkDeleteUsers(
+    userIds: string[],
+    protectedIds: string[] = []
+  ): { deletedCount: number; deletedIds: string[]; removedMedia: number } {
+    const protectedSet = new Set(
+      (protectedIds || []).map(id => String(id || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const allAliases = new Set<string>();
+    const allEmails = new Set<string>();
+    const orphanCandidates = new Set<string>();
+
+    for (const rawId of (userIds || [])) {
+      const cleanRaw = String(rawId || '').trim();
+      if (!cleanRaw || cleanRaw === 'usr_anonymous') continue;
+      const targetUser = this.findUserByIdentifier(cleanRaw);
+      if (targetUser) {
+        if (
+          protectedSet.has(targetUser.id.toLowerCase()) ||
+          (targetUser.email && protectedSet.has(targetUser.email.toLowerCase()))
+        ) {
+          continue;
+        }
+        const aliases = this.getUserAliasIds(targetUser, cleanRaw);
+        aliases.forEach(a => allAliases.add(a));
+        if (targetUser.email) allEmails.add(targetUser.email.toLowerCase());
+      } else {
+        if (protectedSet.has(cleanRaw.toLowerCase())) {
+          continue;
+        }
+        orphanCandidates.add(cleanRaw);
+        allAliases.add(cleanRaw.toLowerCase());
+        if (cleanRaw.includes('@')) allEmails.add(cleanRaw.toLowerCase());
+      }
     }
-    return false;
+
+    if (allAliases.size === 0 && allEmails.size === 0) {
+      return { deletedCount: 0, deletedIds: [], removedMedia: 0 };
+    }
+
+    const matchesUser = (val?: string, emailVal?: string) => {
+      const v = String(val || '').trim().toLowerCase();
+      const em = String(emailVal || '').trim().toLowerCase();
+      return (v && (allAliases.has(v) || allEmails.has(v))) || (em && allEmails.has(em));
+    };
+
+    const initialUsersLen = this.data.users.length;
+    const initialMediaLen = this.data.media_files.length;
+    const removedUserIds: string[] = [];
+
+    this.data.users = this.data.users.filter(u => {
+      const drop = matchesUser(u.id, u.email) || Boolean(u.firebaseUid && allAliases.has(u.firebaseUid.toLowerCase()));
+      if (drop && u.id) removedUserIds.push(u.id);
+      return !drop;
+    });
+
+    const removedMediaIds = new Set<string>();
+    const matchedOrphans = new Set<string>();
+    this.data.media_files = this.data.media_files.filter(m => {
+      const owned =
+        matchesUser(m.userId, m.userEmail) ||
+        Boolean(m.folder && allAliases.has(String(m.folder).trim().toLowerCase()));
+      if (owned) {
+        if (m.id) removedMediaIds.add(m.id);
+        const ownerKeys = [m.userId, m.userEmail, m.folder]
+          .map(v => String(v || '').trim().toLowerCase())
+          .filter(Boolean);
+        for (const cand of orphanCandidates) {
+          if (ownerKeys.includes(cand.toLowerCase())) {
+            matchedOrphans.add(cand);
+          }
+        }
+      }
+      return !owned;
+    });
+
+    const isRemovedMedia = (mediaId?: string) => Boolean(mediaId && removedMediaIds.has(mediaId));
+
+    const prevCounts = {
+      keys: this.data.api_keys.length,
+      chats: this.data.chats.length,
+      notifs: this.data.notifications.length,
+      likes: this.data.likes.length,
+      saves: (this.data.saves || []).length,
+      comments: (this.data.comments || []).length,
+      shares: (this.data.shares || []).length,
+      follows: this.data.follows.length,
+      watch: (this.data.watch_history || []).length,
+      search: (this.data.search_history || []).length,
+      reports: (this.data.reports || []).length,
+      tickets: (this.data.support_tickets || []).length,
+      payouts: (this.data.payouts || []).length,
+      tx: (this.data.transaction_history || []).length,
+    };
+
+    this.data.api_keys = this.data.api_keys.filter(k => !matchesUser(k.userId));
+    this.data.chats = this.data.chats.filter(c => !matchesUser(c.senderId) && !matchesUser(c.receiverId));
+    this.data.notifications = this.data.notifications.filter(
+      n => !matchesUser(n.userId) && !matchesUser((n as any).actorId) && !isRemovedMedia((n as any).mediaId)
+    );
+    this.data.likes = this.data.likes.filter(l => !matchesUser(l.userId) && !isRemovedMedia(l.mediaId));
+    this.data.saves = (this.data.saves || []).filter(s => !matchesUser(s.userId) && !isRemovedMedia(s.mediaId));
+    this.data.comments = (this.data.comments || []).filter(c => !matchesUser(c.userId) && !isRemovedMedia(c.mediaId));
+    this.data.shares = (this.data.shares || []).filter(s => !matchesUser(s.userId) && !isRemovedMedia(s.mediaId));
+    this.data.follows = this.data.follows.filter(f => !matchesUser(f.followerId) && !matchesUser(f.followingId));
+    this.data.watch_history = (this.data.watch_history || []).filter(w => !matchesUser(w.userId) && !isRemovedMedia(w.mediaId));
+    this.data.search_history = (this.data.search_history || []).filter(s => !matchesUser(s.userId));
+    this.data.reports = (this.data.reports || []).filter(
+      r => !matchesUser((r as any).reporterId) && !matchesUser((r as any).reportedUserId) && !isRemovedMedia((r as any).mediaId)
+    );
+    this.data.support_tickets = (this.data.support_tickets || []).filter(t => !matchesUser(t.userId, t.userEmail));
+    this.data.payouts = (this.data.payouts || []).filter(p => !matchesUser(p.userId));
+    this.data.transaction_history = (this.data.transaction_history || []).filter(t => !matchesUser(t.userId));
+
+    // Recompute remaining users' cached follow counts so removed followers never linger
+    for (const u of this.data.users) {
+      const counts = this.computeUserFollowCounts(u, u.id);
+      u.followersCount = counts.followersCount;
+      u.followingCount = counts.followingCount;
+    }
+
+    const removedUsers = initialUsersLen - this.data.users.length;
+    const removedMedia = initialMediaLen - this.data.media_files.length;
+    const changed =
+      removedUsers > 0 ||
+      removedMedia > 0 ||
+      this.data.api_keys.length !== prevCounts.keys ||
+      this.data.chats.length !== prevCounts.chats ||
+      this.data.notifications.length !== prevCounts.notifs ||
+      this.data.likes.length !== prevCounts.likes ||
+      this.data.saves.length !== prevCounts.saves ||
+      this.data.comments.length !== prevCounts.comments ||
+      this.data.shares.length !== prevCounts.shares ||
+      this.data.follows.length !== prevCounts.follows ||
+      this.data.watch_history.length !== prevCounts.watch ||
+      this.data.search_history.length !== prevCounts.search ||
+      this.data.reports.length !== prevCounts.reports ||
+      this.data.support_tickets.length !== prevCounts.tickets ||
+      this.data.payouts.length !== prevCounts.payouts ||
+      this.data.transaction_history.length !== prevCounts.tx;
+
+    if (changed) {
+      this.persist();
+    }
+
+    const finalDeletedIds = Array.from(new Set([...removedUserIds, ...Array.from(matchedOrphans)]));
+    return {
+      deletedCount: finalDeletedIds.length,
+      deletedIds: finalDeletedIds,
+      removedMedia,
+    };
   }
 
   purgeAllFakeUsers(): { removedUsers: number; remainingUsers: number; removedMedia?: number } {
@@ -1887,6 +2028,65 @@ class Database {
     return this.data.shares;
   }
 
+  private getDedupedFollowGraph(user?: User, fallbackIdentifier?: string) {
+    const resolvedFallback = fallbackIdentifier ? this.resolveCanonicalUserId(fallbackIdentifier) : '';
+    const canonicalOwner = (user?.id || resolvedFallback || '').toLowerCase();
+    const aliasSet = this.getUserAliasIds(user, fallbackIdentifier);
+
+    const matchesTarget = (rawId?: string) => {
+      const lower = String(rawId || '').trim().toLowerCase();
+      if (!lower) return false;
+      if (aliasSet.has(lower)) return true;
+      const canon = String(this.resolveCanonicalUserId(rawId)).toLowerCase();
+      return Boolean(canonicalOwner && canon === canonicalOwner);
+    };
+
+    const followersByActor = new Map<string, Follow>();
+    const followingByTarget = new Map<string, Follow>();
+
+    for (const f of (this.data.follows || [])) {
+      if (matchesTarget(f.followingId)) {
+        const actorKey = String(this.resolveCanonicalUserId(f.followerId)).toLowerCase();
+        if (actorKey && actorKey !== 'usr_anonymous' && actorKey !== canonicalOwner && !followersByActor.has(actorKey)) {
+          followersByActor.set(actorKey, f);
+        }
+      }
+      if (matchesTarget(f.followerId)) {
+        const targetKey = String(this.resolveCanonicalUserId(f.followingId)).toLowerCase();
+        if (targetKey && targetKey !== 'usr_anonymous' && targetKey !== canonicalOwner && !followingByTarget.has(targetKey)) {
+          followingByTarget.set(targetKey, f);
+        }
+      }
+    }
+
+    return {
+      followers: Array.from(followersByActor.values()),
+      following: Array.from(followingByTarget.values()),
+      serverFollowersCount: followersByActor.size,
+      serverFollowingCount: followingByTarget.size,
+    };
+  }
+
+  private computeUserFollowCounts(user?: User, fallbackIdentifier?: string) {
+    const graph = this.getDedupedFollowGraph(user, fallbackIdentifier);
+    const hasExplicitFollowersOffset = user && (user as any).externalFollowersOffset !== undefined;
+    const hasExplicitFollowingOffset = user && (user as any).externalFollowingOffset !== undefined;
+
+    const followersCount = hasExplicitFollowersOffset
+      ? Math.max(0, Number((user as any).externalFollowersOffset) || 0) + graph.serverFollowersCount
+      : (graph.serverFollowersCount > 0 ? graph.serverFollowersCount : (user?.followersCount || 0));
+
+    const followingCount = hasExplicitFollowingOffset
+      ? Math.max(0, Number((user as any).externalFollowingOffset) || 0) + graph.serverFollowingCount
+      : (graph.serverFollowingCount > 0 ? graph.serverFollowingCount : (user?.followingCount || 0));
+
+    return {
+      ...graph,
+      followersCount,
+      followingCount,
+    };
+  }
+
   // Followers & Following System
   toggleFollow(followerId: string, followingId: string, followerName?: string, followingName?: string): { isFollowing: boolean; followersCount: number; followingCount: number } {
     const resolvedFollowerId = this.resolveCanonicalUserId(followerId);
@@ -1904,38 +2104,45 @@ class Database {
     const followerAliases = this.getUserAliasIds(followerUser, effectiveFollowerId);
     const followingAliases = this.getUserAliasIds(followingUser, effectiveFollowingId);
 
-    const countFollowersForTarget = () => new Set(
-      this.data.follows
-        .filter(f => followingAliases.has(String(f.followingId || '').toLowerCase()))
-        .map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
-    ).size;
-
-    const countFollowingForActor = () => new Set(
-      this.data.follows
-        .filter(f => followerAliases.has(String(f.followerId || '').toLowerCase()))
-        .map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
-    ).size;
+    const matchesPair = (f: Follow) => {
+      const fFrom = String(f.followerId || '').trim().toLowerCase();
+      const fTo = String(f.followingId || '').trim().toLowerCase();
+      const fromCanon = String(this.resolveCanonicalUserId(f.followerId)).toLowerCase();
+      const toCanon = String(this.resolveCanonicalUserId(f.followingId)).toLowerCase();
+      const isFrom = followerAliases.has(fFrom) || fromCanon === effectiveFollowerId.toLowerCase();
+      const isTo = followingAliases.has(fTo) || toCanon === effectiveFollowingId.toLowerCase();
+      return isFrom && isTo;
+    };
 
     if (effectiveFollowerId === effectiveFollowingId) {
       return {
         isFollowing: false,
-        followersCount: countFollowersForTarget(),
-        followingCount: countFollowingForActor()
+        followersCount: this.computeUserFollowCounts(followingUser, effectiveFollowingId).followersCount,
+        followingCount: this.computeUserFollowCounts(followerUser, effectiveFollowerId).followingCount,
       };
     }
 
-    const existingIdx = this.data.follows.findIndex(
-      f => followerAliases.has(String(f.followerId || '').toLowerCase()) &&
-           followingAliases.has(String(f.followingId || '').toLowerCase())
-    );
+    if (followingUser && (followingUser as any).externalFollowersOffset === undefined) {
+      const beforeTargetGraph = this.getDedupedFollowGraph(followingUser, effectiveFollowingId);
+      (followingUser as any).externalFollowersOffset = Math.max(
+        0,
+        (followingUser.followersCount || 0) - beforeTargetGraph.serverFollowersCount
+      );
+    }
+    if (followerUser && (followerUser as any).externalFollowingOffset === undefined) {
+      const beforeActorGraph = this.getDedupedFollowGraph(followerUser, effectiveFollowerId);
+      (followerUser as any).externalFollowingOffset = Math.max(
+        0,
+        (followerUser.followingCount || 0) - beforeActorGraph.serverFollowingCount
+      );
+    }
+
+    const existingIdx = this.data.follows.findIndex(matchesPair);
     let isFollowing = false;
     const actorName = followerName || followerUser?.name || 'Masti Creator';
 
     if (existingIdx >= 0) {
-      this.data.follows = this.data.follows.filter(
-        f => !(followerAliases.has(String(f.followerId || '').toLowerCase()) &&
-               followingAliases.has(String(f.followingId || '').toLowerCase()))
-      );
+      this.data.follows = this.data.follows.filter(f => !matchesPair(f));
       isFollowing = false;
     } else {
       this.data.follows.push({
@@ -1960,33 +2167,35 @@ class Database {
       });
     }
 
-    const followersCount = countFollowersForTarget();
-    const followingCount = countFollowingForActor();
+    const targetStats = this.computeUserFollowCounts(followingUser, effectiveFollowingId);
+    const actorStats = this.computeUserFollowCounts(followerUser, effectiveFollowerId);
 
-    // Update user caches
+    // Update user caches consistently
     if (followingUser) {
-      followingUser.followersCount = followersCount;
+      followingUser.followersCount = targetStats.followersCount;
       followingUser.updatedAt = new Date().toISOString();
     }
     if (followerUser) {
-      followerUser.followingCount = followingCount;
+      followerUser.followingCount = actorStats.followingCount;
       followerUser.updatedAt = new Date().toISOString();
     }
 
     this.persist();
-    return { isFollowing, followersCount, followingCount };
+    return {
+      isFollowing,
+      followersCount: targetStats.followersCount,
+      followingCount: actorStats.followingCount,
+    };
   }
 
   getFollowers(userId: string): Follow[] {
     const user = this.findUserByIdentifier(userId);
-    const aliasSet = this.getUserAliasIds(user, userId);
-    return this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
+    return this.getDedupedFollowGraph(user, userId).followers;
   }
 
   getFollowing(userId: string): Follow[] {
     const user = this.findUserByIdentifier(userId);
-    const aliasSet = this.getUserAliasIds(user, userId);
-    return this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
+    return this.getDedupedFollowGraph(user, userId).following;
   }
 
   isUserFollowing(followerId: string, followingId: string): boolean {
@@ -3049,6 +3258,8 @@ class Database {
     email?: string;
     followersCount?: number;
     followingCount?: number;
+    followerIds?: string[];
+    followingIds?: string[];
     bio?: string;
     socialLinks?: {
       instagram?: string;
@@ -3079,6 +3290,8 @@ class Database {
         ? String(userData.username).trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
         : (cleanEmail ? cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() : userData.userId.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase());
       const randomApiKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
+      const initFollowers = userData.followersCount !== undefined && Number.isFinite(Number(userData.followersCount)) ? Math.max(0, Number(userData.followersCount)) : 0;
+      const initFollowing = userData.followingCount !== undefined && Number.isFinite(Number(userData.followingCount)) ? Math.max(0, Number(userData.followingCount)) : 0;
       user = {
         id: userData.userId,
         firebaseUid: userData.firebaseUid,
@@ -3088,13 +3301,15 @@ class Database {
         role: 'user',
         passwordHash: 'masti_video_app_synced',
         apiKey: randomApiKey,
-        followersCount: userData.followersCount !== undefined && Number.isFinite(Number(userData.followersCount)) ? Number(userData.followersCount) : 0,
-        followingCount: userData.followingCount !== undefined && Number.isFinite(Number(userData.followingCount)) ? Number(userData.followingCount) : 0,
+        followersCount: initFollowers,
+        followingCount: initFollowing,
         isVerified: false,
         monetizationStatus: 'disabled',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
+      (user as any).externalFollowersOffset = initFollowers;
+      (user as any).externalFollowingOffset = initFollowing;
       (user as any).avatarUrl = userData.userAvatar ? String(userData.userAvatar).trim() : '';
       (user as any).bio = userData.bio !== undefined ? String(userData.bio).trim() : '';
       (user as any).socialLinks = userData.socialLinks && typeof userData.socialLinks === 'object' ? userData.socialLinks : {};
@@ -3154,19 +3369,81 @@ class Database {
           ...userData.socialLinks
         };
       }
-      // Preserve real server follow graph counts; only seed imported counts if server follows table has never tracked any follow for this user and count is currently 0
-      const serverFollows = this.getFollowers(user.id).length;
-      const serverFollowing = this.getFollowing(user.id).length;
-      if (serverFollows > 0) {
-        user.followersCount = serverFollows;
-      } else if (!user.followersCount && userData.followersCount !== undefined && userData.followersCount !== null && Number.isFinite(Number(userData.followersCount))) {
-        user.followersCount = Number(userData.followersCount);
+      // If the app passes explicit real follower/following user IDs, materialize real deduplicated follow edges
+      if (Array.isArray(userData.followerIds) && userData.followerIds.length > 0) {
+        const existingFollowers = new Set(
+          this.getFollowers(user.id).map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
+        );
+        for (const rawFId of userData.followerIds) {
+          const cleanFId = String(rawFId || '').trim();
+          if (!cleanFId || cleanFId === 'usr_anonymous') continue;
+          const canonFId = this.resolveCanonicalUserId(cleanFId);
+          if (canonFId.toLowerCase() === user.id.toLowerCase()) continue;
+          if (!existingFollowers.has(canonFId.toLowerCase())) {
+            const fUser = this.findUserByIdentifier(canonFId);
+            this.data.follows.push({
+              id: 'fol_' + uuidv4().slice(0, 8),
+              followerId: fUser?.id || canonFId,
+              followerName: fUser?.name || 'Masti User',
+              followingId: user.id,
+              followingName: user.name,
+              createdAt: new Date().toISOString()
+            });
+            existingFollowers.add(canonFId.toLowerCase());
+          }
+        }
+        (user as any).externalFollowersOffset = 0;
       }
-      if (serverFollowing > 0) {
-        user.followingCount = serverFollowing;
-      } else if (!user.followingCount && userData.followingCount !== undefined && userData.followingCount !== null && Number.isFinite(Number(userData.followingCount))) {
-        user.followingCount = Number(userData.followingCount);
+      if (Array.isArray(userData.followingIds) && userData.followingIds.length > 0) {
+        const existingFollowing = new Set(
+          this.getFollowing(user.id).map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
+        );
+        for (const rawTId of userData.followingIds) {
+          const cleanTId = String(rawTId || '').trim();
+          if (!cleanTId || cleanTId === 'usr_anonymous') continue;
+          const canonTId = this.resolveCanonicalUserId(cleanTId);
+          if (canonTId.toLowerCase() === user.id.toLowerCase()) continue;
+          if (!existingFollowing.has(canonTId.toLowerCase())) {
+            const tUser = this.findUserByIdentifier(canonTId);
+            this.data.follows.push({
+              id: 'fol_' + uuidv4().slice(0, 8),
+              followerId: user.id,
+              followerName: user.name,
+              followingId: tUser?.id || canonTId,
+              followingName: tUser?.name || 'Creator',
+              createdAt: new Date().toISOString()
+            });
+            existingFollowing.add(canonTId.toLowerCase());
+          }
+        }
+        (user as any).externalFollowingOffset = 0;
       }
+
+      const graphBefore = this.getDedupedFollowGraph(user, user.id);
+      if (
+        graphBefore.serverFollowersCount === 0 &&
+        !user.followersCount &&
+        (user as any).externalFollowersOffset === undefined &&
+        userData.followersCount !== undefined &&
+        userData.followersCount !== null &&
+        Number.isFinite(Number(userData.followersCount))
+      ) {
+        (user as any).externalFollowersOffset = Math.max(0, Number(userData.followersCount));
+      }
+      if (
+        graphBefore.serverFollowingCount === 0 &&
+        !user.followingCount &&
+        (user as any).externalFollowingOffset === undefined &&
+        userData.followingCount !== undefined &&
+        userData.followingCount !== null &&
+        Number.isFinite(Number(userData.followingCount))
+      ) {
+        (user as any).externalFollowingOffset = Math.max(0, Number(userData.followingCount));
+      }
+
+      const syncedFollowCounts = this.computeUserFollowCounts(user, user.id);
+      user.followersCount = syncedFollowCounts.followersCount;
+      user.followingCount = syncedFollowCounts.followingCount;
       user.updatedAt = new Date().toISOString();
     }
 
@@ -3191,8 +3468,9 @@ class Database {
     const savedMediaIds = Array.from(new Set(
       this.data.saves.filter(s => aliasSet.has(String(s.userId || '').toLowerCase())).map(s => s.mediaId)
     ));
-    const followers = this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
-    const following = this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
+    const followCounts = this.computeUserFollowCounts(user, targetUserId);
+    const followers = followCounts.followers;
+    const following = followCounts.following;
     const chatThreads = this.getUserChatThreads(targetUserId);
     const notifications = this.getUserNotifications(targetUserId);
     const monetization = this.getMonetizationData(targetUserId);
@@ -3203,10 +3481,8 @@ class Database {
     const totalSharesReceived = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalSavesReceived = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
     const totalViewsReceived = userMedia.reduce((acc, m) => acc + (m.viewsCount || 0), 0);
-    const uniqueFollowerIds = new Set(followers.map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase()));
-    const uniqueFollowingIds = new Set(following.map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase()));
-    const followersCount = uniqueFollowerIds.size > 0 ? uniqueFollowerIds.size : (user?.followersCount || 0);
-    const followingCount = uniqueFollowingIds.size > 0 ? uniqueFollowingIds.size : (user?.followingCount || 0);
+    const followersCount = followCounts.followersCount;
+    const followingCount = followCounts.followingCount;
     const username = user?.username || (targetEmail ? targetEmail.split('@')[0] : targetUserId);
 
     return {
@@ -3294,10 +3570,7 @@ class Database {
       const userShares = this.data.shares.filter(s => mediaIdSet.has(s.mediaId)).length;
       const userSaves = this.data.saves.filter(s => mediaIdSet.has(s.mediaId)).length;
       const userViews = userMedia.reduce((sum, m) => sum + (m.viewsCount || 0), 0);
-      const followersList = this.data.follows.filter(f => aliasSet.has(String(f.followingId || '').toLowerCase()));
-      const followingList = this.data.follows.filter(f => aliasSet.has(String(f.followerId || '').toLowerCase()));
-      const followers = new Set(followersList.map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())).size;
-      const following = new Set(followingList.map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())).size;
+      const followStats = this.computeUserFollowCounts(u, u.id);
 
       let badge = 'Creator';
       if (u.role === 'admin') badge = 'Official Admin';
@@ -3315,8 +3588,8 @@ class Database {
         email: u.email,
         role: u.role,
         avatarUrl: (u as any).avatarUrl || '',
-        followersCount: followers > 0 ? followers : (u.followersCount || 0),
-        followingCount: following > 0 ? following : (u.followingCount || 0),
+        followersCount: followStats.followersCount,
+        followingCount: followStats.followingCount,
         postsCount: userMedia.length,
         mediaCount: userMedia.length,
         likesCount: userLikes,
@@ -3745,24 +4018,16 @@ class Database {
         (creator?.email ? creator.email.split('@')[0] : `user_${(video.userId || 'guest').slice(0, 6)}`);
       const creatorAvatar = (creator as any)?.avatarUrl || video.userAvatar || '';
 
-      const creatorFollowsCount = new Set(
-        (this.data.follows || [])
-          .filter(f => creatorAliasSet.has(String(f.followingId || '').toLowerCase()))
-          .map(f => String(this.resolveCanonicalUserId(f.followerId)).toLowerCase())
-      ).size;
-      const creatorFollowingCount = new Set(
-        (this.data.follows || [])
-          .filter(f => creatorAliasSet.has(String(f.followerId || '').toLowerCase()))
-          .map(f => String(this.resolveCanonicalUserId(f.followingId)).toLowerCase())
-      ).size;
-
-      const followersCount = creatorFollowsCount > 0 ? creatorFollowsCount : (creator?.followersCount || 0);
-      const followingCount = creatorFollowingCount > 0 ? creatorFollowingCount : (creator?.followingCount || 0);
+      const followStats = this.computeUserFollowCounts(creator, video.userId);
+      const followersCount = followStats.followersCount;
+      const followingCount = followStats.followingCount;
       const isFollowing = currentUserId
         ? (this.data.follows || []).some(
             f =>
-              viewerAliasSet.has(String(f.followerId || '').toLowerCase()) &&
-              creatorAliasSet.has(String(f.followingId || '').toLowerCase())
+              (viewerAliasSet.has(String(f.followerId || '').toLowerCase()) ||
+                String(this.resolveCanonicalUserId(f.followerId)).toLowerCase() === currentUserId.toLowerCase()) &&
+              (creatorAliasSet.has(String(f.followingId || '').toLowerCase()) ||
+                (creator?.id && String(this.resolveCanonicalUserId(f.followingId)).toLowerCase() === creator.id.toLowerCase()))
           )
         : false;
 
