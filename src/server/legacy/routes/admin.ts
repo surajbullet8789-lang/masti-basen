@@ -203,26 +203,65 @@ router.post('/users/:id/monetization', authenticate, requireAdmin, (req: Authent
   }
 });
 
-// Delete user by ID
+// Delete user by ID permanently
 router.delete('/users/:id', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const requesterId = req.user?.id;
-    if (requesterId === id) {
-      return res.status(400).json({ success: false, error: 'Cannot delete your own active admin account.' });
+    const requesterId = req.user?.id || '';
+    const targetUser = db.findUserByIdentifier(id);
+    const isProtectedOwner =
+      requesterId === id ||
+      requesterId === targetUser?.id ||
+      id.toLowerCase() === 'usr_rajkali_owner' ||
+      id.toLowerCase() === 'rajkalikumar8789@gmail.com' ||
+      targetUser?.id === 'usr_rajkali_owner' ||
+      targetUser?.email?.toLowerCase() === 'rajkalikumar8789@gmail.com';
+
+    if (isProtectedOwner) {
+      return res.status(400).json({ success: false, error: 'Cannot delete primary owner or your own active admin account.' });
     }
 
-    const success = db.deleteUser(id);
-    if (!success) {
+    const result = db.bulkDeleteUsers([id], [requesterId, 'usr_rajkali_owner', 'rajkalikumar8789@gmail.com']);
+    if (result.deletedCount === 0 && result.removedMedia === 0) {
       return res.status(404).json({ success: false, error: 'User not found' });
     }
 
     return res.json({
       success: true,
-      message: 'User account removed successfully'
+      message: 'User account and all associated data permanently deleted',
+      data: result
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: 'Failed to delete user' });
+  }
+});
+
+// Bulk delete multiple users permanently
+router.post('/users/bulk-delete', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const rawIds = req.body?.userIds;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'userIds array is required' });
+    }
+    if (rawIds.length > 500) {
+      return res.status(400).json({ success: false, error: 'Maximum 500 users can be deleted in one batch' });
+    }
+
+    const requesterId = req.user?.id || '';
+    const result = db.bulkDeleteUsers(
+      rawIds.map((v: any) => String(v || '').trim()).filter(Boolean),
+      [requesterId, 'usr_rajkali_owner', 'rajkalikumar8789@gmail.com']
+    );
+
+    return res.json({
+      success: true,
+      deletedCount: result.deletedCount,
+      removedMedia: result.removedMedia,
+      deletedIds: result.deletedIds,
+      message: `${result.deletedCount} user account(s) permanently deleted.`
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Failed to bulk delete users' });
   }
 });
 
