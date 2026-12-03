@@ -2,7 +2,7 @@
 import { Router, Request, Response } from '../shims/express';
 import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, requireAdmin, JWT_SECRET } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, requireAdmin, getJwtSecret } from '../middleware/auth';
 
 const router = Router();
 
@@ -95,7 +95,7 @@ router.post('/self-identity', authenticate, (req: AuthenticatedRequest, res: Res
     const updatedUser = result.user;
     const token = jwt.sign(
       { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -171,7 +171,7 @@ router.post('/users/:id/identity', authenticate, requireAdmin, (req: Authenticat
     const token = isSelf
       ? jwt.sign(
           { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
-          JWT_SECRET,
+          getJwtSecret(),
           { expiresIn: '365d' }
         )
       : undefined;

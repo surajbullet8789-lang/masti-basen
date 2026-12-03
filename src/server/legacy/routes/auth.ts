@@ -3,7 +3,7 @@ import { Router, Response } from '../shims/express';
 import bcrypt from 'bcryptjs';
 import jwt from '../shims/jsonwebtoken';
 import { db } from '../db';
-import { AuthenticatedRequest, authenticate, optionalAuth, JWT_SECRET } from '../middleware/auth';
+import { AuthenticatedRequest, authenticate, optionalAuth, getJwtSecret } from '../middleware/auth';
 import { verifyFirebaseIdToken } from '../services/firebaseVerify';
 
 const router = Router();
@@ -51,7 +51,7 @@ router.post('/register', (req, res) => {
     });
     const token = jwt.sign(
       { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -107,7 +107,7 @@ router.post('/login', (req, res) => {
 
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -163,7 +163,7 @@ router.post('/google', async (req, res) => {
 
     const token = jwt.sign(
       { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -222,7 +222,7 @@ router.post('/phone', async (req, res) => {
 
     const token = jwt.sign(
       { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -336,7 +336,7 @@ router.post('/email-sync', optionalAuth, async (req: AuthenticatedRequest, res: 
     const synced = db.getUserSyncedProfile(user.id);
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
@@ -419,7 +419,7 @@ router.post('/masti-user', authenticate, (req: AuthenticatedRequest, res: Respon
     followersCount: followersCount !== undefined && Number.isFinite(Number(followersCount)) ? Number(followersCount) : undefined,
     followingCount: followingCount !== undefined && Number.isFinite(Number(followingCount)) ? Number(followingCount) : undefined,
   });
-  const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '365d' });
+  const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, getJwtSecret(), { expiresIn: '365d' });
   return res.json({
     success: true,
     token,
@@ -532,7 +532,7 @@ router.post('/firebase-login', optionalAuth, async (req: AuthenticatedRequest, r
     const synced = db.getUserSyncedProfile(user.id);
     const authToken = jwt.sign(
       { id: user.id, firebaseUid: user.firebaseUid, email: user.email, role: user.role },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '365d' }
     );
 
