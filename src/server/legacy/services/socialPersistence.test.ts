@@ -496,4 +496,260 @@ describe('social action persistence after reopening', () => {
       db.__dirty = false;
     }
   });
+
+  it('prevents follower counts from dropping (e.g. 19 -> 1) when real follows are toggled and enriches follower lists', async () => {
+    const previousState = JSON.parse(JSON.stringify(db.__snapshot()));
+    try {
+      const masterHeaders = { 'x-api-key': 'mb_live_rajkali_8789_7b31a6fe89d24643' };
+
+      // 1. User starts with 19 external baseline followers (e.g. legacy Masti Video baseline)
+      const syncedBase = db.syncUserFromApp({
+        userId: 'usr_rajkali_baseline_test',
+        email: 'baseline.creator@example.com',
+        userName: 'Baseline Creator',
+        followersCount: 19,
+        followingCount: 0,
+      });
+      const baselineCreatorId = syncedBase.user.id;
+      expect(syncedBase.user.followersCount).toBe(19);
+
+      // 2. Real fan follows creator -> MUST increment cleanly from 19 -> 20 (never drop 19 -> 1)
+      db.createUserWithFirebase({
+        firebaseUid: 'fb_real_fan_01',
+        email: 'realfan01@example.com',
+        name: 'Real Fan One',
+        avatarUrl: 'https://cdn.example.com/fan1.jpg',
+      });
+
+      const followRes = await callApp('POST', '/api/v1/social/follow', masterHeaders, {
+        followerId: 'fb_real_fan_01',
+        followingId: 'baseline.creator@example.com',
+      });
+      expect(followRes.status).toBe(200);
+      expect(followRes.body.isFollowing).toBe(true);
+      expect(followRes.body.followersCount).toBe(20);
+
+      const syncedAfterFollow = await callApp('GET', '/api/v1/social/user/baseline.creator@example.com/synced-profile', masterHeaders);
+      expect(syncedAfterFollow.status).toBe(200);
+      expect(syncedAfterFollow.body.followersCount).toBe(20);
+
+      const creatorsAfterFollow = db.getPublicCreators();
+      expect(creatorsAfterFollow.find((c: any) => c.id === baselineCreatorId)?.followersCount).toBe(20);
+
+      // 3. Routine profile re-sync without follower count must preserve 20
+      const reSynced = db.syncUserFromApp({
+        userId: baselineCreatorId,
+        userName: 'Baseline Creator Updated',
+        bio: 'Live Bio',
+      });
+      expect(reSynced.user.followersCount).toBe(20);
+
+      // 4. Unfollowing returns cleanly from 20 -> 19
+      const unfollowRes = await callApp('POST', '/api/v1/social/follow', masterHeaders, {
+        followerId: 'realfan01@example.com',
+        followingId: baselineCreatorId,
+      });
+      expect(unfollowRes.body.isFollowing).toBe(false);
+      expect(unfollowRes.body.followersCount).toBe(19);
+
+      // 5. Migrating explicit followerIds deduplicates edges and enriches GET /followers/:userId
+      const fan2 = db.createUserWithFirebase({
+        firebaseUid: 'fb_real_fan_02',
+        email: 'realfan02@example.com',
+        name: 'Real Fan Two',
+        avatarUrl: 'https://cdn.example.com/fan2.jpg',
+      });
+      db.syncUserFromApp({
+        userId: baselineCreatorId,
+        userName: 'Baseline Creator Updated',
+        followerIds: ['fb_real_fan_01', fan2.id, 'realfan01@example.com', baselineCreatorId],
+      });
+
+      const followersListRes = await callApp('GET', `/api/v1/social/followers/${baselineCreatorId}`, masterHeaders);
+      expect(followersListRes.status).toBe(200);
+      expect(followersListRes.body.followersCount).toBe(2);
+      expect(followersListRes.body.data).toHaveLength(2);
+      expect(followersListRes.body.data.map((f: any) => f.followerAvatar)).toContain('https://cdn.example.com/fan1.jpg');
+    } finally {
+      db.__dirty = false;
+      db.__hydrate(previousState);
+      db.__dirty = false;
+    }
+  });
+
+  it('permanently deletes unwanted users and all linked records while protecting primary owner', async () => {
+    const previousState = JSON.parse(JSON.stringify(db.__snapshot()));
+    try {
+      db.__hydrate({
+        users: [
+          {
+            id: 'usr_rajkali_owner',
+            name: 'Masti Video Official',
+            email: 'rajkalikumar8789@gmail.com',
+            role: 'admin',
+            apiKey: 'mb_live_owner_del_test',
+            followersCount: 0,
+            followingCount: 0,
+          },
+          {
+            id: 'usr_regular_viewer',
+            name: 'Regular Viewer',
+            email: 'viewer.del@example.com',
+            role: 'user',
+            apiKey: 'mb_live_viewer_del_test',
+            followersCount: 0,
+            followingCount: 0,
+          },
+          {
+            id: 'usr_effbd5c3',
+            name: 'Test',
+            email: 'test@example.com',
+            role: 'user',
+            followersCount: 0,
+            followingCount: 0,
+          },
+          {
+            id: 'usr_ca94d0eb',
+            name: 'Video Quality Check',
+            email: 'vq1@example.com',
+            role: 'user',
+            followersCount: 0,
+            followingCount: 0,
+          },
+          {
+            id: 'usr_real_keeper',
+            name: 'Real Creator',
+            email: 'keeper@example.com',
+            role: 'user',
+            followersCount: 0,
+            followingCount: 0,
+          },
+        ],
+        api_keys: [
+          { id: 'k_owner', userId: 'usr_rajkali_owner', keyName: 'Owner', key: 'mb_live_owner_del_test', createdAt: new Date().toISOString() },
+          { id: 'k_viewer', userId: 'usr_regular_viewer', keyName: 'Viewer', key: 'mb_live_viewer_del_test', createdAt: new Date().toISOString() },
+          { id: 'k_test', userId: 'usr_effbd5c3', keyName: 'Test', key: 'mb_live_test_junk', createdAt: new Date().toISOString() },
+        ],
+        media_files: [
+          {
+            id: 'vid_junk_1',
+            userId: 'usr_effbd5c3',
+            userEmail: 'test@example.com',
+            folder: 'usr_effbd5c3',
+            mediaType: 'video',
+            originalName: 'Junk Test Video',
+            fileUrl: '/uploads/junk1.mp4',
+          },
+          {
+            id: 'vid_orphan_1',
+            userId: 'usr_orphan_media_only',
+            folder: 'usr_orphan_media_only',
+            mediaType: 'video',
+            originalName: 'Orphan Video',
+            fileUrl: '/uploads/orphan1.mp4',
+          },
+          {
+            id: 'vid_keeper_1',
+            userId: 'usr_real_keeper',
+            userEmail: 'keeper@example.com',
+            mediaType: 'video',
+            originalName: 'Keeper Video',
+            fileUrl: '/uploads/keeper1.mp4',
+          },
+        ],
+        likes: [
+          { id: 'l1', mediaId: 'vid_keeper_1', userId: 'usr_effbd5c3', createdAt: new Date().toISOString() },
+          { id: 'l2', mediaId: 'vid_junk_1', userId: 'usr_real_keeper', createdAt: new Date().toISOString() },
+        ],
+        comments: [
+          { id: 'c1', mediaId: 'vid_keeper_1', userId: 'usr_effbd5c3', text: 'spam', createdAt: new Date().toISOString() },
+        ],
+        saves: [
+          { id: 's1', mediaId: 'vid_junk_1', userId: 'usr_real_keeper', createdAt: new Date().toISOString() },
+        ],
+        shares: [
+          { id: 'sh1', mediaId: 'vid_junk_1', userId: 'usr_effbd5c3', platform: 'whatsapp', createdAt: new Date().toISOString() },
+        ],
+        follows: [],
+        chats: [
+          { id: 'ch1', senderId: 'usr_effbd5c3', receiverId: 'usr_real_keeper', message: 'hi', createdAt: new Date().toISOString() },
+        ],
+        notifications: [
+          { id: 'n1', userId: 'usr_real_keeper', actorId: 'usr_effbd5c3', mediaId: 'vid_junk_1', type: 'like', createdAt: new Date().toISOString() },
+        ],
+        payouts: [
+          { id: 'p1', userId: 'usr_effbd5c3', amount: 100, status: 'pending', createdAt: new Date().toISOString() },
+        ],
+      });
+
+      // Test user follows keeper so deleting test user must decrement keeper's followersCount from 1 -> 0
+      db.toggleFollow('usr_effbd5c3', 'usr_real_keeper', 'Test', 'Real Creator');
+      expect(db.findUserById('usr_real_keeper')?.followersCount).toBe(1);
+
+      const adminHeaders = { 'x-api-key': 'mb_live_owner_del_test' };
+      const viewerHeaders = { 'x-api-key': 'mb_live_viewer_del_test' };
+
+      // 1. Non-admin cannot delete users
+      const unauthSingle = await callApp('DELETE', '/api/admin/users/usr_effbd5c3', {});
+      expect(unauthSingle.status).toBe(401);
+
+      const nonAdminSingle = await callApp('DELETE', '/api/admin/users/usr_effbd5c3', viewerHeaders);
+      expect(nonAdminSingle.status).toBe(403);
+
+      const nonAdminBulk = await callApp('POST', '/api/admin/users/bulk-delete', viewerHeaders, {
+        userIds: ['usr_effbd5c3'],
+      });
+      expect(nonAdminBulk.status).toBe(403);
+
+      // 2. Primary admin owner cannot be deleted
+      const deleteOwnerRes = await callApp('DELETE', '/api/admin/users/usr_rajkali_owner', adminHeaders);
+      expect(deleteOwnerRes.status).toBe(400);
+
+      // 3. Single permanent delete removes user + media + likes/comments/follows/payouts & recomputes keeper followers
+      db.__dirty = false;
+      const singleDelRes = await callApp('DELETE', '/api/admin/users/usr_effbd5c3', adminHeaders);
+      expect(singleDelRes.status).toBe(200);
+      expect(singleDelRes.body.success).toBe(true);
+      expect(db.__dirty).toBe(true);
+
+      // Simulate DB reload/rehydrate from persisted snapshot
+      const persistedAfterSingle = JSON.parse(JSON.stringify(db.__snapshot()));
+      db.__dirty = false;
+      db.__hydrate(persistedAfterSingle);
+
+      expect(db.findUserById('usr_effbd5c3')).toBeUndefined();
+      expect(db.findUserById('usr_real_keeper')?.followersCount).toBe(0);
+      expect(persistedAfterSingle.media_files.some((m: any) => m.id === 'vid_junk_1')).toBe(false);
+      expect(persistedAfterSingle.media_files.some((m: any) => m.id === 'vid_keeper_1')).toBe(true);
+      expect(persistedAfterSingle.likes).toHaveLength(0);
+      expect(persistedAfterSingle.comments).toHaveLength(0);
+      expect(persistedAfterSingle.saves).toHaveLength(0);
+      expect(persistedAfterSingle.shares).toHaveLength(0);
+      expect(persistedAfterSingle.follows).toHaveLength(0);
+      expect(persistedAfterSingle.chats).toHaveLength(0);
+      expect(persistedAfterSingle.notifications).toHaveLength(0);
+      expect(persistedAfterSingle.payouts).toHaveLength(0);
+      expect(persistedAfterSingle.api_keys.some((k: any) => k.userId === 'usr_effbd5c3')).toBe(false);
+
+      // 4. Bulk delete removes remaining junk users & orphaned media-only IDs while preserving primary owner
+      const bulkRes = await callApp('POST', '/api/admin/users/bulk-delete', adminHeaders, {
+        userIds: ['usr_ca94d0eb', 'usr_orphan_media_only', 'usr_rajkali_owner'],
+      });
+      expect(bulkRes.status).toBe(200);
+      expect(bulkRes.body.success).toBe(true);
+      expect(bulkRes.body.deletedCount).toBe(2);
+      expect(bulkRes.body.removedMedia).toBe(1);
+
+      const finalSnapshot = JSON.parse(JSON.stringify(db.__snapshot()));
+      db.__hydrate(finalSnapshot);
+      expect(db.findUserById('usr_ca94d0eb')).toBeUndefined();
+      expect(db.findUserById('usr_rajkali_owner')).toBeDefined();
+      expect(finalSnapshot.media_files.some((m: any) => m.id === 'vid_orphan_1')).toBe(false);
+      expect(finalSnapshot.media_files.some((m: any) => m.id === 'vid_keeper_1')).toBe(true);
+    } finally {
+      db.__dirty = false;
+      db.__hydrate(previousState);
+      db.__dirty = false;
+    }
+  });
 });
