@@ -9,8 +9,8 @@
 
 export const PUBLIC_SERVER_URL = 'https://masti-basen.lovable.app';
 export const DEFAULT_MASTI_CLOUD_URL = PUBLIC_SERVER_URL;
-export const DEFAULT_MASTI_API_KEY = 'mb_live_aebb2e8c7b9843449bd7f4cb';
-export const MASTER_ADMIN_EMAIL = 'rajkalikumar8789@gmail.com';
+export const DEFAULT_MASTI_API_KEY = '';
+export const MASTER_ADMIN_EMAIL = '';
 
 export const getApiBaseUrl = (): string => {
   if (typeof window !== 'undefined') {
