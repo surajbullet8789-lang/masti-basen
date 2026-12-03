@@ -7,9 +7,50 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 export default defineConfig({
+  nitro: {
+    preset: "node-server",
+  },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+  },
+  vite: {
+    optimizeDeps: {
+      entries: [
+        "src/routes/index.tsx",
+        "src/routes/__root.tsx",
+        "src/legacy-app/**/*.{ts,tsx}",
+        "src/lib/**/*.ts",
+      ],
+      include: [
+        "react",
+        "react-dom",
+        "react-dom/client",
+        "react/jsx-runtime",
+        "react/jsx-dev-runtime",
+        "@tanstack/react-query",
+        "@tanstack/react-router",
+        "firebase/app",
+        "firebase/auth",
+        "firebase/analytics",
+        "lucide-react",
+        "axios",
+        "clsx",
+        "tailwind-merge",
+        "sonner",
+        "recharts",
+        "mediabunny",
+        "@ffmpeg/ffmpeg",
+      ],
+      holdUntilCrawlEnd: true,
+    },
+    server: {
+      host: "0.0.0.0",
+      port: 3000,
+      allowedHosts: true,
+      hmr: process.env["DISABLE_HMR"] !== "true",
+      watch: process.env["DISABLE_HMR"] === "true" ? null : {},
+    },
   },
 });
