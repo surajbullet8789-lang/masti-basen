@@ -76,6 +76,8 @@ const handleUserSync = (req: AuthenticatedRequest, res: Response) => {
     if (!canDelegate) {
       // Non-admin / Bearer callers can ONLY sync their own authenticated account
       const self = req.user!;
+      const followerIds = Array.isArray(body.followerIds) ? body.followerIds : undefined;
+      const followingIds = Array.isArray(body.followingIds) ? body.followingIds : undefined;
       const syncedData = db.syncUserFromApp({
         userId: self.id,
         firebaseUid: self.firebaseUid,
@@ -83,6 +85,8 @@ const handleUserSync = (req: AuthenticatedRequest, res: Response) => {
         userName: body.userName || body.name ? String(body.userName || body.name).trim() : self.name,
         userAvatar: body.userAvatar !== undefined ? body.userAvatar : body.avatarUrl,
         email: self.email,
+        followerIds,
+        followingIds,
         bio: body.bio,
         socialLinks: body.socialLinks
       });
@@ -107,6 +111,8 @@ const handleUserSync = (req: AuthenticatedRequest, res: Response) => {
     const followingCount = body.followingCount !== undefined && body.followingCount !== null && body.followingCount !== '' && Number.isFinite(Number(body.followingCount))
       ? Number(body.followingCount)
       : undefined;
+    const followerIds = Array.isArray(body.followerIds) ? body.followerIds : undefined;
+    const followingIds = Array.isArray(body.followingIds) ? body.followingIds : undefined;
 
     if (!userId && email && String(email).includes('@')) {
       const existingByEmail = db.findUserByEmail(String(email));
@@ -137,6 +143,8 @@ const handleUserSync = (req: AuthenticatedRequest, res: Response) => {
       email: email ? String(email).trim() : undefined,
       followersCount,
       followingCount,
+      followerIds,
+      followingIds,
       bio,
       socialLinks
     });
@@ -652,18 +660,18 @@ router.get('/share/:mediaId', (req: Request, res: Response) => {
 // Toggle follow a user (supports both body and URL param)
 router.post('/follow/:targetUserId?', authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
-    const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.targetUserId || req.body.creatorId || req.body.followingEmail || req.body.targetEmail || req.body.userId;
+    const rawTargetId = req.params.targetUserId || req.body.followingId || req.body.targetUserId || req.body.toUserId || req.body.creatorId || req.body.followingEmail || req.body.targetEmail || req.body.userId;
     const followingId = rawTargetId ? resolveCanonicalUserId(rawTargetId) : '';
     const followingName = req.body.followingName || req.body.creatorName || req.body.userName;
     const requester = getRequester(req);
-    const suppliedFollower = req.body?.followerId || req.body?.followerEmail || req.body?.actorId;
+    const suppliedFollower = req.body?.followerId || req.body?.followerEmail || req.body?.actorId || req.body?.actorEmail || req.body?.fromUserId || req.body?.myId;
     const followerId = (canAdminDelegate(req) && suppliedFollower)
       ? resolveCanonicalUserId(suppliedFollower)
       : requester.userId;
     const followerUser = followerId !== 'usr_anonymous' ? db.findUserByIdentifier(followerId) : undefined;
     const followerName = (canAdminDelegate(req) ? req.body.followerName : undefined) || followerUser?.name || requester.userName;
 
-    if (!followingId) {
+    if (!followingId || followingId === 'usr_anonymous') {
       return res.status(400).json({ success: false, error: 'followingId or targetUserId is required' });
     }
 
@@ -673,7 +681,11 @@ router.post('/follow/:targetUserId?', authenticate, (req: AuthenticatedRequest, 
       isFollowing: result.isFollowing,
       followersCount: result.followersCount,
       followingCount: result.followingCount,
-      data: result,
+      data: {
+        ...result,
+        followerId,
+        followingId
+      },
       message: result.isFollowing ? 'Followed successfully' : 'Unfollowed successfully'
     });
   } catch (err: any) {
@@ -681,15 +693,30 @@ router.post('/follow/:targetUserId?', authenticate, (req: AuthenticatedRequest, 
   }
 });
 
-// Get followers of a user
+// Get followers of a user (deduplicated & enriched with live user details)
 router.get('/followers/:userId', (req: Request, res: Response) => {
   try {
     const userId = resolveCanonicalUserId(req.params.userId);
-    const followers = db.getFollowers(userId);
+    const synced = db.getUserSyncedProfile(userId);
+    const followers = (synced.followers || []).map((f: any) => {
+      const u = db.findUserByIdentifier(f.followerId);
+      const avatarUrl = (u as any)?.avatarUrl || '';
+      const followerName = u?.name || f.followerName || 'Masti Creator';
+      return {
+        ...f,
+        followerId: u?.id || f.followerId,
+        name: followerName,
+        followerName,
+        username: u?.username || '',
+        avatarUrl,
+        followerAvatar: avatarUrl,
+        isVerified: Boolean(u?.isVerified)
+      };
+    });
     return res.json({
       success: true,
       userId,
-      followersCount: followers.length,
+      followersCount: synced.user.followersCount,
       data: followers
     });
   } catch (err: any) {
@@ -697,15 +724,30 @@ router.get('/followers/:userId', (req: Request, res: Response) => {
   }
 });
 
-// Get users followed by a user
+// Get users followed by a user (deduplicated & enriched with live user details)
 router.get('/following/:userId', (req: Request, res: Response) => {
   try {
     const userId = resolveCanonicalUserId(req.params.userId);
-    const following = db.getFollowing(userId);
+    const synced = db.getUserSyncedProfile(userId);
+    const following = (synced.following || []).map((f: any) => {
+      const u = db.findUserByIdentifier(f.followingId);
+      const avatarUrl = (u as any)?.avatarUrl || '';
+      const followingName = u?.name || f.followingName || 'Masti Creator';
+      return {
+        ...f,
+        followingId: u?.id || f.followingId,
+        name: followingName,
+        followingName,
+        username: u?.username || '',
+        avatarUrl,
+        followingAvatar: avatarUrl,
+        isVerified: Boolean(u?.isVerified)
+      };
+    });
     return res.json({
       success: true,
       userId,
-      followingCount: following.length,
+      followingCount: synced.user.followingCount,
       data: following
     });
   } catch (err: any) {
