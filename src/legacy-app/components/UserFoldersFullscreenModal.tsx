@@ -63,7 +63,7 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
   onSelectImage,
   onRefreshData
 }) => {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, isAdmin } = useAuth();
   const { showToast } = useToast();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +74,9 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
   const [isBatchProcessing, setIsBatchProcessing] = useState(false);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [followingMap, setFollowingMap] = useState<Record<string, boolean>>({});
+  const [deletingUserTarget, setDeletingUserTarget] = useState<CreatorProfileItem | null>(null);
+  const [isConfirmBulkDelete, setIsConfirmBulkDelete] = useState(false);
+  const [isDeletingUsers, setIsDeletingUsers] = useState(false);
 
   // Merge creators with any media users that might not have a formal profile, strictly ensuring unique IDs
   const allUserItems = useMemo(() => {
@@ -291,6 +294,101 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
     showToast('success', 'IDs Copied', `${selectedUserIds.size} User IDs copied to clipboard!`);
   };
 
+  const isProtectedUser = (u?: CreatorProfileItem | null) => {
+    if (!u) return false;
+    const emailLower = (u.email || '').trim().toLowerCase();
+    return (
+      u.id === 'usr_rajkali_owner' ||
+      emailLower === 'rajkalikumar8789@gmail.com' ||
+      u.id === currentUser?.id ||
+      u.role === 'admin'
+    );
+  };
+
+  const isTestOrJunkUser = (u: CreatorProfileItem) => {
+    if (isProtectedUser(u)) return false;
+    const cleanName = (u.name || '').trim().toLowerCase();
+    const cleanUsername = (u.username || '').trim().toLowerCase().replace(/^@/, '');
+    const emailLower = (u.email || '').trim().toLowerCase();
+    const avatar = (u.avatarUrl || '').toLowerCase();
+    return (
+      /^(test|quality check|video quality check|new user|hhhh|demo user|sample|bot)$/i.test(cleanName) ||
+      /^(test|qualitycheck|videoqualitycheck|newuser|hhhh)$/i.test(cleanUsername) ||
+      avatar.includes('bottts') ||
+      emailLower.endsWith('@example.com') ||
+      emailLower.endsWith('@mastiapp.io') ||
+      emailLower.endsWith('@mastibash.io')
+    );
+  };
+
+  const handleSelectTestUsers = () => {
+    const testIds = filteredUsers.filter(isTestOrJunkUser).map((u) => u.id);
+    if (testIds.length === 0) {
+      showToast('info', 'No Test Users Found', 'Checkbox se kisi bhi account ko tick karke delete karein.');
+      return;
+    }
+    setSelectedUserIds(new Set(testIds));
+    showToast('info', `${testIds.length} Test Accounts Selected`, 'Delete Selected par click karke hamesha ke liye hatayein.');
+  };
+
+  const handleConfirmDeleteSingleUser = async () => {
+    if (!deletingUserTarget || isDeletingUsers) return;
+    const target = deletingUserTarget;
+    setIsDeletingUsers(true);
+    try {
+      const res = await api.deleteUser(target.id);
+      if (res.success) {
+        setSelectedUserIds((prev) => {
+          const next = new Set(prev);
+          next.delete(target.id);
+          return next;
+        });
+        if (activeCreatorId === target.id) {
+          setActiveCreatorId('');
+          setMobileShowDetail(false);
+        }
+        setDeletingUserTarget(null);
+        showToast('success', 'Permanently Deleted', `${target.name} hamesha ke liye delete ho gaya.`);
+        if (onRefreshData) onRefreshData();
+      } else {
+        showToast('error', 'Delete Failed', res.error || 'Could not delete user');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err?.message || 'Could not delete user');
+    } finally {
+      setIsDeletingUsers(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteUsers = async () => {
+    const deletableIds = Array.from(selectedUserIds).filter((id) => {
+      const u = allUserItems.find((item) => item.id === id);
+      return !isProtectedUser(u);
+    });
+    if (deletableIds.length === 0 || isDeletingUsers) return;
+    setIsDeletingUsers(true);
+    try {
+      const res = await api.bulkDeleteUsers(deletableIds);
+      if (res.success) {
+        const deletedSet = new Set(res.deletedIds || deletableIds);
+        setSelectedUserIds(new Set());
+        if (activeCreatorId && deletedSet.has(activeCreatorId)) {
+          setActiveCreatorId('');
+          setMobileShowDetail(false);
+        }
+        setIsConfirmBulkDelete(false);
+        showToast('success', 'Permanently Deleted', `${res.deletedCount ?? deletedSet.size} accounts hamesha ke liye delete ho gaye.`);
+        if (onRefreshData) onRefreshData();
+      } else {
+        showToast('error', 'Bulk Delete Failed', res.error || 'Failed to delete selected accounts');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err?.message || 'Failed to delete selected accounts');
+    } finally {
+      setIsDeletingUsers(false);
+    }
+  };
+
   // Bulk Monetization Enable / Disable
   const handleBulkSetMonetization = async (enable: boolean) => {
     if (selectedUserIds.size === 0) return;
@@ -490,9 +588,20 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
             </span>
           </button>
 
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleSelectTestUsers}
+              className="px-2.5 py-1.5 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              title="Test, Quality Check, New User aur bot accounts select karein"
+            >
+              <span>Select Test/Junk</span>
+            </button>
+          )}
+
           {/* Active Selection Count & Batch Actions */}
           {selectedUserIds.size > 0 && (
-            <div className="flex items-center gap-1.5 animate-in fade-in">
+            <div className="flex items-center gap-1.5 animate-in fade-in flex-wrap">
               <span className="px-2 py-1 rounded-lg bg-indigo-950 text-indigo-300 border border-indigo-800/60 text-[11px] font-bold">
                 ✓ {selectedUserIds.size} Selected
               </span>
@@ -525,12 +634,25 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                 type="button"
                 disabled={isBatchProcessing}
                 onClick={() => handleBulkSetMonetization(false)}
-                className="px-2.5 py-1.5 rounded-xl bg-rose-600/30 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/40 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
                 title="Disable monetization for all selected users"
               >
                 <Lock className="w-3 h-3" />
                 <span>Disable ({selectedUserIds.size})</span>
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={isDeletingUsers}
+                  onClick={() => setIsConfirmBulkDelete(true)}
+                  className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white border border-rose-500 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer shadow-md shadow-rose-950/40"
+                  title="Permanently delete selected accounts"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Delete ({selectedUserIds.size})</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -605,12 +727,18 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                       </button>
 
                       {/* Small Avatar */}
-                      <img
-                        src={item.avatarUrl}
-                        alt={item.name}
-                        className="w-7 h-7 rounded-lg object-cover bg-slate-800 border border-slate-700 shrink-0"
-                        referrerPolicy="no-referrer"
-                      />
+                      {item.avatarUrl?.trim() ? (
+                        <img
+                          src={item.avatarUrl.trim()}
+                          alt={item.name}
+                          className="w-7 h-7 rounded-lg object-cover bg-slate-800 border border-slate-700 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-purple-600 to-indigo-700 border border-slate-700 shrink-0 flex items-center justify-center text-white font-bold text-[11px]">
+                          {(item.name || 'U').charAt(0).toUpperCase()}
+                        </div>
+                      )}
 
                       {/* User Info & Monospace ID */}
                       <div className="min-w-0 flex-1">
@@ -708,12 +836,18 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
               <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-purple-950/60 via-slate-900 to-indigo-950/50 border border-purple-800/40 shadow-xl">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5">
-                    <img
-                      src={activeUser.avatarUrl}
-                      alt={activeUser.name}
-                      className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-purple-500/50 object-cover bg-slate-800 shrink-0 shadow-lg"
-                      referrerPolicy="no-referrer"
-                    />
+                    {activeUser.avatarUrl?.trim() ? (
+                      <img
+                        src={activeUser.avatarUrl.trim()}
+                        alt={activeUser.name}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-purple-500/50 object-cover bg-slate-800 shrink-0 shadow-lg"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-purple-500/50 bg-gradient-to-br from-purple-600 to-indigo-800 shrink-0 shadow-lg flex items-center justify-center text-white font-bold text-xl">
+                        {(activeUser.name || 'U').charAt(0).toUpperCase()}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-base sm:text-lg font-bold text-white leading-tight">
@@ -773,6 +907,18 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                       >
                         <Folder className="w-3.5 h-3.5" />
                         <span>Filter in Library</span>
+                      </button>
+                    )}
+
+                    {isAdmin && !isProtectedUser(activeUser) && (
+                      <button
+                        type="button"
+                        onClick={() => setDeletingUserTarget(activeUser)}
+                        className="px-3.5 py-1.5 rounded-xl bg-rose-950/80 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-700/60 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                        title="Hamesha ke liye delete karein"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Forever</span>
                       </button>
                     )}
                   </div>
@@ -915,15 +1061,16 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
                     {activeUserMedia.map((m) => {
                       const isVideo = m.mediaType === 'video';
+                      const thumbSrc = resolveMediaUrl(m.thumbnailUrl).trim();
                       return (
                         <div
                           key={m.id}
                           className="group relative rounded-xl bg-slate-900 border border-slate-800 overflow-hidden hover:border-indigo-500/50 transition-all"
                         >
                           <div className="aspect-video bg-black/60 relative overflow-hidden flex items-center justify-center">
-                            {m.thumbnailUrl ? (
+                            {thumbSrc ? (
                               <img
-                                src={resolveMediaUrl(m.thumbnailUrl)}
+                                src={thumbSrc}
                                 alt={m.title || m.originalName}
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                 referrerPolicy="no-referrer"
@@ -976,6 +1123,72 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
           )}
         </div>
       </div>
+
+      {/* Single Permanent Delete Confirm Modal */}
+      {deletingUserTarget && (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              <span>Hamesha Ke Liye Delete Karein?</span>
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Kya aap <strong className="text-white">{deletingUserTarget.name}</strong> (<span className="font-mono text-purple-300">{deletingUserTarget.id}</span>) ko permanently delete karna chahte hain?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingUsers}
+                onClick={() => setDeletingUserTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUsers}
+                onClick={handleConfirmDeleteSingleUser}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-lg cursor-pointer"
+              >
+                {isDeletingUsers ? 'Deleting...' : 'Delete Forever'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Permanent Delete Confirm Modal */}
+      {isConfirmBulkDelete && (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-rose-500/40 p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-400" />
+              <span>Selected Accounts Delete Karein?</span>
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Selected accounts (protected Admin chhodkar) aur unka sara data hamesha ke liye delete ho jayega.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingUsers}
+                onClick={() => setIsConfirmBulkDelete(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUsers}
+                onClick={handleConfirmBulkDeleteUsers}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-lg cursor-pointer"
+              >
+                {isDeletingUsers ? 'Deleting...' : 'Delete Forever'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>,
     document.body
   );
