@@ -212,6 +212,11 @@ export async function handleLegacy(request: Request): Promise<Response> {
 
     const out = new Headers(res.headers);
     Object.entries(CORS).forEach(([k, v]) => { if (!out.has(k)) out.set(k, v); });
+    if (!url.pathname.startsWith("/uploads/")) {
+      out.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+      out.set("Pragma", "no-cache");
+      out.set("Expires", "0");
+    }
     return new Response(request.method === "HEAD" ? null : res.body, { status: res.statusCode, headers: out });
   };
 
