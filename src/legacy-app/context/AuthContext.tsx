@@ -259,16 +259,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
+    let lastSilentRefreshAt = 0;
+    const refreshLiveSessionUser = () => {
+      if (!active || explicitLogoutRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const activeToken = typeof window !== 'undefined'
+        ? (localStorage.getItem('mb_token') || localStorage.getItem('mb_api_key'))
+        : null;
+      if (!activeToken || !userRef.current) return;
+      const now = Date.now();
+      if (now - lastSilentRefreshAt < 4000) return;
+      lastSilentRefreshAt = now;
+      fetchCurrentUserStatus(activeToken).catch(() => {});
+    };
+
+    const handleWindowFocus = () => refreshLiveSessionUser();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshLiveSessionUser();
+    };
+    const refreshTimer = typeof window !== 'undefined' ? window.setInterval(refreshLiveSessionUser, 25000) : null;
+
     if (typeof window !== 'undefined') {
       window.addEventListener('mb-session-refreshed', handleSessionRefreshEvent);
+      window.addEventListener('focus', handleWindowFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
     return () => {
       active = false;
       unsubscribeAuth();
       unsubscribeIdToken();
+      if (refreshTimer !== null && typeof window !== 'undefined') {
+        window.clearInterval(refreshTimer);
+      }
       if (typeof window !== 'undefined') {
         window.removeEventListener('mb-session-refreshed', handleSessionRefreshEvent);
+        window.removeEventListener('focus', handleWindowFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
   }, []);
