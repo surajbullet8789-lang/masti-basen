@@ -213,7 +213,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
           <div>
             <span className="text-[11px] text-slate-400 font-medium">Folders</span>
-            <h3 className="text-xl font-bold text-white mt-0.5">{folders.length || 1}</h3>
+            <h3 className="text-xl font-bold text-white mt-0.5">{folders.length}</h3>
           </div>
         </div>
       </div>

@@ -112,7 +112,7 @@ export const UserFoldersFullscreenModal: React.FC<UserFoldersFullscreenModalProp
             username: uEmail ? uEmail.split('@')[0] : derivedName.toLowerCase().replace(/\s+/g, '_'),
             email: m.userEmail || (canonicalId.includes('@') ? canonicalId : ''),
             role: 'user',
-            avatarUrl: m.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${canonicalId}`,
+            avatarUrl: m.userAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(derivedName || canonicalId)}`,
             followersCount: 0,
             followingCount: 0,
             mediaCount: 0,

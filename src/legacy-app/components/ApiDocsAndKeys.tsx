@@ -132,7 +132,13 @@ export const ApiDocsAndKeys: React.FC = () => {
       }
 
       const res = await fetch(url, options);
-      const data = await res.json();
+      const rawText = await res.text().catch(() => '');
+      let data: any;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { success: false, status: res.status, error: `Non-JSON response (HTTP ${res.status})` };
+      }
       setPlaygroundResponse(JSON.stringify(data, null, 2));
     } catch (err: any) {
       setPlaygroundResponse(JSON.stringify({ error: err.message || 'Request failed' }, null, 2));
@@ -140,25 +146,43 @@ export const ApiDocsAndKeys: React.FC = () => {
     setIsRunningPlayground(false);
   };
 
+  const defaultLiveOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://masti-basen.lovable.app';
+
   const [customServerUrl, setCustomServerUrl] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('mb_custom_server_url');
-      if (!saved || saved.includes('replit.app') || saved.includes('rajkalifacts')) {
-        localStorage.setItem('mb_custom_server_url', 'https://masti-base.lovable.app');
-        return 'https://masti-base.lovable.app';
+      const saved = localStorage.getItem('mb_docs_server_url') || localStorage.getItem('mb_custom_server_url');
+      if (
+        !saved ||
+        saved.includes('replit.app') ||
+        saved.includes('rajkalifacts') ||
+        saved.includes('masti-base.lovable.app')
+      ) {
+        if (localStorage.getItem('mb_custom_server_url')?.includes('masti-base.lovable.app')) {
+          localStorage.removeItem('mb_custom_server_url');
+        }
+        return defaultLiveOrigin;
       }
       return saved;
     }
-    return 'https://masti-base.lovable.app';
+    return 'https://masti-basen.lovable.app';
   });
 
   const handleServerUrlChange = (val: string) => {
     setCustomServerUrl(val);
-    localStorage.setItem('mb_custom_server_url', val);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('mb_docs_server_url', val);
+    }
   };
 
-  const defaultLocalHost = 'https://masti-base.lovable.app';
-  const currentHost = (customServerUrl.includes('replit.app') || customServerUrl.includes('rajkalifacts') ? defaultLocalHost : customServerUrl.trim()) || defaultLocalHost;
+  const defaultLocalHost = defaultLiveOrigin;
+  const currentHost = (
+    customServerUrl.includes('replit.app') ||
+    customServerUrl.includes('rajkalifacts') ||
+    customServerUrl.includes('masti-base.lovable.app')
+      ? defaultLocalHost
+      : customServerUrl.trim()
+  ) || defaultLocalHost;
 
   // Email Auth & Sync Tester state
   const [testEmail, setTestEmail] = useState(user?.email || '');
@@ -572,9 +596,9 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleServerUrlChange('https://masti-base.lovable.app')}
+              onClick={() => handleServerUrlChange('https://masti-basen.lovable.app')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
-                customServerUrl === 'https://masti-base.lovable.app'
+                customServerUrl === 'https://masti-basen.lovable.app'
                   ? 'bg-indigo-600 text-white border-indigo-500'
                   : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
               }`}
@@ -709,13 +733,13 @@ def upload_user_video(file_path, user_email, name="Masti Creator"):
                 <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                   <span className="text-[9px] text-emerald-400 block uppercase font-bold">Monetization Balance</span>
                   <span className="text-emerald-300 truncate block font-bold text-xs">
-                    ₹{emailSyncResult.user?.monetization?.walletBalance?.toFixed(2) || '245.50'}
+                    ₹{Number(emailSyncResult.user?.monetization?.walletBalance ?? 0).toFixed(2)}
                   </span>
                 </div>
                 <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
                   <span className="text-[9px] text-cyan-400 block uppercase font-bold">Social Network</span>
                   <span className="text-cyan-300 truncate block font-semibold">
-                    {emailSyncResult.user?.followersCount || 1} Followers • {emailSyncResult.user?.followingCount || 0} Following
+                    {emailSyncResult.user?.followersCount ?? 0} Followers • {emailSyncResult.user?.followingCount ?? 0} Following
                   </span>
                 </div>
               </div>

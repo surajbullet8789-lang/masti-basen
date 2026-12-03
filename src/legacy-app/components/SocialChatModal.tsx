@@ -390,33 +390,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
           return;
         }
       }
-
-      // If user has no active thread yet, populate from available creators list
-      const creatorsRes = await api.getCreators();
-      if (creatorsRes.success && Array.isArray(creatorsRes.data) && creatorsRes.data.length > 0) {
-        const defaultThreads = creatorsRes.data.slice(0, 5).map((c: any) => ({
-          contactId: c.id,
-          contactName: c.name,
-          contactAvatar: c.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(c.name || c.id)}`,
-          lastMessage: {
-            id: 'init_' + c.id,
-            senderId: c.id,
-            senderName: c.name,
-            receiverId: user?.id || 'usr_guest',
-            receiverName: user?.name || 'Masti User',
-            message: `Namaste! Masti Video app & studio par aapka swagat hai.`,
-            isRead: true,
-            createdAt: new Date().toISOString()
-          },
-          unreadCount: 0
-        }));
-        setThreads(defaultThreads);
-        if (!selectedRecipientId && defaultThreads.length > 0) {
-          setSelectedRecipientId(defaultThreads[0].contactId);
-          setSelectedRecipientName(defaultThreads[0].contactName);
-          setSelectedRecipientAvatar(defaultThreads[0].contactAvatar || '');
-        }
-      }
+      setThreads([]);
     } catch (err: any) {
       console.warn('Failed to load chat threads:', err?.message);
     }
@@ -428,22 +402,9 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
     try {
       const res = await api.getChatConversation(user.id, contactId);
       if (res.success && Array.isArray(res.data)) {
-        if (res.data.length === 0) {
-          setMessages([
-            {
-              id: 'starter_' + contactId,
-              senderId: contactId,
-              senderName: selectedRecipientName || 'Creator',
-              receiverId: user.id,
-              receiverName: user.name,
-              message: `Namaste! Main ${selectedRecipientName || 'creator'} hoon. Aapka swagat hai Masti Bash Community me!`,
-              isRead: true,
-              createdAt: new Date(Date.now() - 60000).toISOString()
-            }
-          ]);
-        } else {
-          setMessages(res.data);
-        }
+        setMessages(res.data);
+      } else {
+        setMessages([]);
       }
     } catch (err: any) {
       console.warn('Failed to load conversation:', err?.message);
@@ -609,19 +570,19 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80">
                   <span className="text-[10px] uppercase font-bold text-slate-400">Total Creators</span>
-                  <p className="text-base font-black text-white mt-0.5">{allUsersList.length || socialStats.totalUsers}</p>
+                  <p className="text-base font-black text-white mt-0.5">{socialStats.totalUsers ?? allUsersList.length ?? 0}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80">
                   <span className="text-[10px] uppercase font-bold text-rose-400 flex items-center gap-1">
                     <Heart className="w-3 h-3 fill-rose-400" /> Total Likes
                   </span>
-                  <p className="text-base font-black text-white mt-0.5">{socialStats.totalLikes || 24}</p>
+                  <p className="text-base font-black text-white mt-0.5">{socialStats.totalLikes ?? 0}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80">
                   <span className="text-[10px] uppercase font-bold text-indigo-400 flex items-center gap-1">
                     <MessageCircle className="w-3 h-3" /> Comments
                   </span>
-                  <p className="text-base font-black text-white mt-0.5">{socialStats.totalComments || 12}</p>
+                  <p className="text-base font-black text-white mt-0.5">{socialStats.totalComments ?? 0}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800/80">
                   <span className="text-[10px] uppercase font-bold text-cyan-400 flex items-center gap-1">
@@ -747,7 +708,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                 ) : (
                   <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                     {following.map(f => {
-                      const fAvatar = allUsersList.find(u => u.id === f.followingId)?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(f.followingName || f.followingId)}`;
+                      const fAvatar = allUsersList.find(u => u.id === f.followingId)?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(f.followingName || f.followingId)}`;
                       return (
                         <div key={f.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
                           <div className="flex items-center gap-2.5">
@@ -776,7 +737,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                     })}
 
                     {followers.map(f => {
-                      const fAvatar = allUsersList.find(u => u.id === f.followerId)?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(f.followerName || f.followerId)}`;
+                      const fAvatar = allUsersList.find(u => u.id === f.followerId)?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(f.followerName || f.followerId)}`;
                       return (
                         <div key={f.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
                           <div className="flex items-center gap-2.5">
@@ -928,7 +889,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                         const recAvatar = selectedRecipientAvatar || 
                           threads.find(t => t.contactId === selectedRecipientId)?.contactAvatar || 
                           allUsersList.find(u => u.id === selectedRecipientId)?.avatarUrl || 
-                          `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(selectedRecipientName || selectedRecipientId)}`;
+                          `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(selectedRecipientName || selectedRecipientId)}`;
                         return (
                           <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-white text-xs font-bold shrink-0 overflow-hidden shadow-sm">
                             <img 
@@ -980,12 +941,18 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                       <div className="flex justify-center items-center h-full">
                         <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
                       </div>
+                    ) : messages.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center h-full text-center text-slate-500 space-y-1.5">
+                        <MessageCircle className="w-8 h-8 opacity-40" />
+                        <p className="text-xs font-semibold text-slate-400">No messages yet</p>
+                        <p className="text-[11px] text-slate-500">Send a real message below to start chatting.</p>
+                      </div>
                     ) : (
                       messages.map((m) => {
                         const isMe = m.senderId === (user?.id || 'usr_guest');
                         const senderAvatar = isMe 
-                          ? (user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user?.name || user?.email || 'me')}`)
-                          : (selectedRecipientAvatar || threads.find(t => t.contactId === selectedRecipientId)?.contactAvatar || allUsersList.find(u => u.id === selectedRecipientId)?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(m.senderName || m.senderId)}`);
+                          ? (user?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user?.name || user?.email || 'me')}`)
+                          : (selectedRecipientAvatar || threads.find(t => t.contactId === selectedRecipientId)?.contactAvatar || allUsersList.find(u => u.id === selectedRecipientId)?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(m.senderName || m.senderId)}`);
 
                         return (
                           <div
@@ -1264,7 +1231,7 @@ export const SocialChatModal: React.FC<SocialChatModalProps> = ({
                       <div className="flex items-center gap-2">
                         <div className="w-5 h-5 rounded-full overflow-hidden bg-slate-800 border border-slate-700 shrink-0">
                           <img 
-                            src={`https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(ticket.userEmail || ticket.userId || ticket.userName)}`} 
+                            src={`https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(ticket.userEmail || ticket.userId || ticket.userName)}`} 
                             alt="DP" 
                             className="w-full h-full object-cover" 
                           />

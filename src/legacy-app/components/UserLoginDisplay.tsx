@@ -263,7 +263,7 @@ export const UserLoginDisplay: React.FC = () => {
               <div className="flex items-center gap-4">
                 <div className="relative">
                   <img
-                    src={user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${user?.email || 'Masti'}`}
+                    src={user?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user?.name || user?.email || 'Masti')}`}
                     alt="User Avatar"
                     className="w-16 h-16 rounded-2xl object-cover border-2 border-amber-500/30 bg-amber-50 dark:bg-gray-800"
                   />
@@ -331,7 +331,7 @@ export const UserLoginDisplay: React.FC = () => {
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-xl overflow-hidden border border-indigo-500/40 bg-gray-900 shrink-0">
                     <img
-                      src={editAvatarUrl || user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${user?.email || 'Masti'}`}
+                      src={editAvatarUrl || user?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user?.name || user?.email || 'Masti')}`}
                       alt="DP Preview"
                       className="w-full h-full object-cover"
                     />
@@ -449,7 +449,7 @@ export const UserLoginDisplay: React.FC = () => {
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-5 h-5 rounded-full overflow-hidden border border-amber-500/40 shrink-0 bg-slate-800">
                       <img 
-                        src={user?.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user?.email || user?.id || 'usr')}`} 
+                        src={user?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(user?.name || user?.email || user?.id || 'usr')}`} 
                         alt="DP" 
                         className="w-full h-full object-cover" 
                       />

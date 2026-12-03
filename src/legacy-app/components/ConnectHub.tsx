@@ -94,7 +94,13 @@ export const ConnectHub: React.FC = () => {
     setLoadingVideos(true);
     try {
       const res = await fetch('/api/videos/feed');
-      const data = await res.json();
+      const rawText = await res.text().catch(() => '');
+      let data: any;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { success: false, status: res.status, error: `Non-JSON response (HTTP ${res.status})` };
+      }
       if (data.success && Array.isArray(data.data)) {
         setRealVideos(data.data);
         setServerStats(prev => ({
@@ -197,7 +203,13 @@ export const ConnectHub: React.FC = () => {
       setResponseTime(Math.round(endTime - startTime));
       setResponseStatus(res.status);
 
-      const data = await res.json();
+      const rawText = await res.text().catch(() => '');
+      let data: any;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { success: false, status: res.status, error: `Non-JSON response (HTTP ${res.status})` };
+      }
       setPlaygroundResponse(JSON.stringify(data, null, 2));
     } catch (err: any) {
       setPlaygroundResponse(JSON.stringify({ error: err.message || 'Request failed' }, null, 2));
@@ -232,9 +244,10 @@ export const ConnectHub: React.FC = () => {
         • "unreadNotificationsCount", "unreadChatsCount"
         • "uploadedMedia", "savedMediaIds", "likedMediaIds", "followers", "following", "notifications", "chatThreads"
 
-   B. ACTIVE VIDEO REELS FEED & MULTI-QUALITY STREAMER:
-      - Fetch Live Feed: GET "${currentBaseUrl}/api/videos/feed?userId=user@gmail.com"
-        (Returns real uploaded MP4 media objects with URLs, captions, creator details, views, and real counts)
+   B. TIKTOK-STYLE PERSONALIZED "FOR YOU" VIDEO FEED & ZERO-FOLLOWER REACH:
+      - Fetch Personalized Feed: GET "${currentBaseUrl}/api/videos/feed?userId=user@gmail.com&mode=for_you"
+        • Supported "mode" tabs: "for_you" (default personalized TikTok ranking + guaranteed 0-follower discovery slots), "following" (creators the user follows), "latest" (chronological).
+        • Every uploaded reel (even from a creator with 0 followers) enters MastiBase's cold-start discovery pool and reaches all audiences based on watch completion & engagement quality rate, while personalizing to what each viewer watches, likes, comments, saves, shares, and searches!
       - Map each item dynamically in your video list:
         • Video Resource: item.videoUrl
         • Thumbnail/Preview: item.thumbnailUrl
@@ -245,11 +258,15 @@ export const ConnectHub: React.FC = () => {
         • Creator DP/Avatar & Profile: item.profile.avatarUrl, item.profile.name, item.profile.username, item.profile.id, item.profile.bio, item.profile.followersCount, item.profile.followingCount, item.profile.isVerified
         • Real Social Counts (Always read directly from server): item.social.views, item.social.likes, item.social.comments, item.social.shares, item.social.saves
         • Per-User Active State: item.social.isLiked, item.social.isFollowingCreator, item.social.isBookmarked
+        • Recommendation Context: item.recommendation.reason, item.recommendation.matchedTags, item.recommendation.isDiscoverySlot
 
-   C. VIEWS, LIKE, COMMENT, FOLLOW, SAVE/BOOKMARK & SHARE (EXACT SERVER COUNTS):
+   C. VIEWS, WATCH COMPLETION TELEMETRY, LIKE, COMMENT, FOLLOW, SAVE & SHARE:
       - Record Video View: POST "${currentBaseUrl}/api/v1/social/view" (or POST "${currentBaseUrl}/api/videos/view")
-        Payload: { "mediaId": "video_id", "viewerId": "user@gmail.com" }
+        Payload: { "mediaId": "video_id", "viewerId": "user@gmail.com", "durationSec": 18 }
         Returns: { "success": true, "viewsCount": number } (Call when video starts playing and update UI count to exact viewsCount returned)
+      - Record Watch Completion / Skip / Replay (Feeds Personalization): POST "${currentBaseUrl}/api/v1/social/watch"
+        Payload: { "mediaId": "video_id", "viewerId": "user@gmail.com", "watchTimeSec": 14.5, "durationSec": 15, "completionRate": 0.96, "replayed": false, "skipped": false }
+        (Send when user swipes to the next reel or finishes watching; send "skipped": true if swiped away in <2s so MastiBase adapts their For You feed!)
       - Like/Unlike Video: POST "${currentBaseUrl}/api/v1/social/like"
         Payload: { "mediaId": "video_id", "userId": "user@gmail.com", "userName": "User Name" }
         Returns: { "success": true, "isLiked": true/false, "likesCount": number }
@@ -674,7 +691,7 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
           }`}
         >
           <Key className="w-4 h-4" />
-          <span>🔑 Manage API Keys ({keys.length || 1})</span>
+          <span>🔑 Manage API Keys ({keys.length})</span>
         </button>
 
         <button
@@ -910,7 +927,7 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
             <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Key className="w-4 h-4 text-amber-400" />
-                Active API Keys ({keys.length || 1})
+                Active API Keys ({keys.length})
               </h3>
 
               <div className="space-y-3">

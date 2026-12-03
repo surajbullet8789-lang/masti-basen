@@ -135,7 +135,7 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
           <div className="flex items-center gap-2">
             <div className="w-5 h-5 rounded-full overflow-hidden bg-slate-800 border border-slate-700 shrink-0">
               <img
-                src={media.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(media.userName || media.userId || 'user')}`}
+                src={media.userAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(media.userName || media.userId || 'user')}`}
                 alt={media.userName || 'Creator'}
                 className="w-full h-full object-cover"
                 onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
@@ -180,7 +180,7 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
                     <div className="flex items-center gap-2">
                       <div className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700/80 flex items-center justify-center text-white text-xs font-bold uppercase overflow-hidden shrink-0 shadow-sm">
                         <img 
-                          src={cmt.userAvatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(cmt.userId || cmt.userName || 'user')}`} 
+                          src={cmt.userAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(cmt.userId || cmt.userName || 'user')}`} 
                           alt="DP" 
                           className="w-full h-full object-cover" 
                           onError={(e) => {

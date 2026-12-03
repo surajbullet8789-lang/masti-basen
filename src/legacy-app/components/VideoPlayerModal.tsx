@@ -98,6 +98,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const [sharesCount, setSharesCount] = useState(media?.sharesCount || 0);
   const [viewsCount, setViewsCount] = useState(media?.viewsCount || 0);
   const recordedViewIdsRef = useRef<Set<string>>(new Set());
+  const watchTrackerRef = useRef<{
+    mediaId: string;
+    viewerId?: string;
+    watchedSeconds: number;
+    lastPlaybackTime: number;
+    duration: number;
+    loopCount: number;
+    sent: boolean;
+  }>({
+    mediaId: '',
+    viewerId: undefined,
+    watchedSeconds: 0,
+    lastPlaybackTime: 0,
+    duration: 0,
+    loopCount: 0,
+    sent: false,
+  });
   const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
 
   // Video Quality Control State (Low, High, Medium, Auto, 260p, 360p, 460p, 720p, 1080p)
@@ -276,11 +293,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       setCreatorProfile(initialCreator);
       setFollowersCount(0);
 
+      // Initialize watch telemetry tracker for this video session
+      const viewerId = user?.id || user?.email;
+      watchTrackerRef.current = {
+        mediaId: activeItem.id,
+        viewerId,
+        watchedSeconds: 0,
+        lastPlaybackTime: 0,
+        duration: activeItem.duration || 0,
+        loopCount: 0,
+        sent: false,
+      };
+
       // Record 1 real view per modal open on this media
       if (activeItem.id && !recordedViewIdsRef.current.has(activeItem.id)) {
         const viewedMediaId = activeItem.id;
         recordedViewIdsRef.current.add(viewedMediaId);
-        api.recordView(viewedMediaId, user?.id || user?.email).then((vRes) => {
+        api.recordView(viewedMediaId, viewerId, {
+          durationSec: activeItem.duration || undefined,
+        }).then((vRes) => {
           if (vRes?.success && typeof vRes.viewsCount === 'number') {
             setViewsCount(vRes.viewsCount);
             updateMediaAndNotify(viewedMediaId, { viewsCount: vRes.viewsCount });
@@ -356,6 +387,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         }
       }).catch((e: any) => console.warn('Could not fetch bookmark status:', e?.message));
     }
+
+    return () => {
+      const t = watchTrackerRef.current;
+      if (t.mediaId && t.viewerId && !t.sent) {
+        t.sent = true;
+        const durationSec = Math.max(1, t.duration || 15);
+        const watchTimeSec = Number(t.watchedSeconds.toFixed(2));
+        const completionRate = Math.max(0, Math.min(1, watchTimeSec / durationSec));
+        const skipped = watchTimeSec > 0 && watchTimeSec < 2 && completionRate < 0.15 && t.loopCount === 0;
+        api.recordWatchTelemetry(t.mediaId, t.viewerId, {
+          watchTimeSec,
+          durationSec,
+          completionRate,
+          replayed: t.loopCount > 1,
+          loopCount: Math.max(1, t.loopCount),
+          skipped,
+        }).catch(() => {});
+      }
+    };
   }, [media?.id, user?.id]);
 
   const handleToggleLike = async () => {
@@ -822,12 +872,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               preload="auto"
               onTimeUpdate={() => {
                 if (videoRef.current) {
-                  setCurrentTime(videoRef.current.currentTime);
+                  const nowSec = videoRef.current.currentTime;
+                  setCurrentTime(nowSec);
+                  const tracker = watchTrackerRef.current;
+                  if (tracker.mediaId === activeItem?.id) {
+                    const delta = nowSec - tracker.lastPlaybackTime;
+                    if (delta > 0 && delta < 2.5) {
+                      tracker.watchedSeconds += delta;
+                    }
+                    tracker.lastPlaybackTime = nowSec;
+                  }
                 }
               }}
               onLoadedMetadata={() => {
                 if (videoRef.current) {
                   setDuration(videoRef.current.duration);
+                  if (watchTrackerRef.current.mediaId === activeItem?.id && Number.isFinite(videoRef.current.duration)) {
+                    watchTrackerRef.current.duration = videoRef.current.duration;
+                  }
                   if (videoRef.current.videoWidth && videoRef.current.videoHeight) {
                     setVideoDimensions({
                       width: videoRef.current.videoWidth,
@@ -863,6 +925,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                 setIsPlaying(true);
               }}
               onPause={() => setIsPlaying(false)}
+              onEnded={() => {
+                if (watchTrackerRef.current.mediaId === activeItem?.id) {
+                  watchTrackerRef.current.loopCount += 1;
+                }
+              }}
               onError={() => {
                 setIsLoading(false);
                 setHasError(true);

@@ -50,8 +50,12 @@ export const CloudinaryStyleConnectModal: React.FC<{ isOpen: boolean; onClose: (
 
   if (!isOpen) return null;
 
-  const defaultHost = 'https://masti-base.lovable.app';
-  const customHost = typeof window !== 'undefined' ? (localStorage.getItem('mb_custom_server_url') || defaultHost) : defaultHost;
+  const defaultHost = typeof window !== 'undefined' ? window.location.origin : 'https://masti-basen.lovable.app';
+  const customHost = typeof window !== 'undefined'
+    ? (localStorage.getItem('mb_custom_server_url')?.includes('masti-base.lovable.app')
+        ? defaultHost
+        : (localStorage.getItem('mb_custom_server_url') || defaultHost))
+    : defaultHost;
   const currentHost = customHost;
   const apiKey = user?.apiKey || 'SIGN_IN_TO_VIEW_YOUR_API_KEY';
   const cloudName = 'masti-video-cloud';
