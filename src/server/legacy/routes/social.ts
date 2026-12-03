@@ -15,6 +15,22 @@ const getBaseUrl = (req: any) => {
 const canAdminDelegate = (req: AuthenticatedRequest) =>
   req.user?.role === 'admin' && req.authMethod === 'apiKey';
 
+const extractWatchTelemetry = (body: any) => {
+  if (!body || typeof body !== 'object') return {};
+  const watchTimeRaw = body.watchTimeSec ?? body.watchedSeconds ?? body.watchTime;
+  const durationRaw = body.durationSec ?? body.duration;
+  const completionRaw = body.completionRate;
+  const loopRaw = body.loopCount;
+  return {
+    watchTimeSec: watchTimeRaw !== undefined ? Number(watchTimeRaw) : undefined,
+    durationSec: durationRaw !== undefined ? Number(durationRaw) : undefined,
+    completionRate: completionRaw !== undefined ? Number(completionRaw) : undefined,
+    replayed: body.replayed !== undefined ? Boolean(body.replayed) : undefined,
+    loopCount: loopRaw !== undefined ? Number(loopRaw) : undefined,
+    skipped: body.skipped !== undefined ? Boolean(body.skipped) : undefined,
+  };
+};
+
 // Helper to extract authenticated user or resolve email/id/uid/username to canonical userId
 function resolveCanonicalUserId(rawId?: string): string {
   return db.resolveCanonicalUserId(rawId);
@@ -1131,7 +1147,7 @@ router.post('/monetization/payout', authenticate, (req: AuthenticatedRequest, re
   }
 });
 
-// Record video view & monetize
+// Record video view & monetize (+ optional watch duration/completion/skip telemetry)
 router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
@@ -1142,7 +1158,8 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
       return res.status(400).json({ success: false, error: 'mediaId is required' });
     }
 
-    const result = db.recordMediaView(mediaId, viewerId);
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordMediaView(mediaId, viewerId, telemetry);
     return res.json({
       success: true,
       viewsCount: result.viewsCount,
@@ -1152,6 +1169,47 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to record view' });
+  }
+});
+
+// Record watch completion / replay / skip telemetry without double-incrementing view count
+router.post('/watch', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
+    const viewerId = canAdminDelegate(req)
+      ? (req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id)
+      : req.user?.id;
+    if (!mediaId) {
+      return res.status(400).json({ success: false, error: 'mediaId is required' });
+    }
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordWatchTelemetry(mediaId, viewerId, telemetry);
+    if (!result.success) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    return res.json({
+      success: true,
+      mediaId: result.mediaId,
+      completionRate: result.completionRate,
+      skipped: result.skipped,
+      data: result,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to record watch telemetry' });
+  }
+});
+
+// Inspect learned TikTok recommendation interests for a user
+router.get(['/interests', '/interests/:identifier'], authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const requestedId = req.params.identifier;
+    const targetId = canAdminDelegate(req)
+      ? (requestedId || (req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user!.id)
+      : req.user!.id;
+    const summary = db.getUserInterestSummary(targetId);
+    return res.json({ success: true, userId: targetId, ...summary, data: summary });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to compute interests' });
   }
 });
 

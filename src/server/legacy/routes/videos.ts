@@ -8,6 +8,30 @@ import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
 import { buildQualityOptions, extractVideoMetadata, verifyAndSaveQualityMp4 } from '../services/videoQuality';
 import { updateOwnProfile } from '../services/profileSync';
+import type { FeedMode, WatchTelemetryInput } from '../services/recommendation';
+
+const parseFeedMode = (raw?: unknown): FeedMode => {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'following') return 'following';
+  if (val === 'latest' || val === 'recent' || val === 'chronological') return 'latest';
+  return 'for_you';
+};
+
+const extractWatchTelemetry = (body: any): WatchTelemetryInput => {
+  if (!body || typeof body !== 'object') return {};
+  const watchTimeRaw = body.watchTimeSec ?? body.watchedSeconds ?? body.watchTime;
+  const durationRaw = body.durationSec ?? body.duration;
+  const completionRaw = body.completionRate;
+  const loopRaw = body.loopCount;
+  return {
+    watchTimeSec: watchTimeRaw !== undefined ? Number(watchTimeRaw) : undefined,
+    durationSec: durationRaw !== undefined ? Number(durationRaw) : undefined,
+    completionRate: completionRaw !== undefined ? Number(completionRaw) : undefined,
+    replayed: body.replayed !== undefined ? Boolean(body.replayed) : undefined,
+    loopCount: loopRaw !== undefined ? Number(loopRaw) : undefined,
+    skipped: body.skipped !== undefined ? Boolean(body.skipped) : undefined,
+  };
+};
 
 const router = Router();
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -80,21 +104,24 @@ const getActingUser = (req: AuthenticatedRequest) => {
 // 1. VIDEO FEED & UPLOADS
 // ==========================================
 
-// GET /api/videos/feed - Primary feed for Masti Video app
-router.get('/feed', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+// GET /api/videos/feed & /api/videos/for-you - Personalized TikTok-style feed for Masti Video app
+const handleGetVideoFeed = (req: AuthenticatedRequest, res: Response) => {
   try {
     const page = parseInt(req.query.page as string, 10) || 1;
     const limitQuery = req.query.limit ? parseInt(req.query.limit as string, 10) : 0; // 0 = unlimited
+    const mode = parseFeedMode(req.query.mode || req.query.feedType || req.query.tab);
     const currentUserId = canAdminDelegate(req)
       ? ((req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id)
       : req.user?.id;
     const baseUrl = getBaseUrl(req);
 
-    const feed = db.getVideoFeed(currentUserId, limitQuery, page, baseUrl);
+    const feed = db.getVideoFeed(currentUserId, limitQuery, page, baseUrl, mode);
     const admob = db.getAdMobConfig();
 
     return res.status(200).json({
       success: true,
+      mode,
+      personalized: Boolean(currentUserId),
       page,
       limit: limitQuery || 'unlimited',
       count: feed.length,
@@ -107,7 +134,10 @@ router.get('/feed', optionalAuth, (req: AuthenticatedRequest, res: Response) => 
     console.error('Error fetching video feed:', err);
     return res.status(500).json({ success: false, error: err.message || 'Failed to fetch video feed' });
   }
-});
+};
+
+router.get('/feed', optionalAuth, handleGetVideoFeed);
+router.get('/for-you', optionalAuth, handleGetVideoFeed);
 
 // GET /api/videos/admob - Get Google AdMob config for Masti Video App
 router.get('/admob', (_req: Request, res: Response) => {
@@ -614,7 +644,7 @@ router.get('/social/saves', authenticate, (req: AuthenticatedRequest, res: Respo
   }
 });
 
-// POST /api/v1/videos/view & /api/videos/view - Increment video views & sync creator monetization
+// POST /api/v1/videos/view & /api/videos/view - Increment video views & record initial watch telemetry
 router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
@@ -631,7 +661,8 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
       return res.status(404).json({ success: false, error: 'Video not found' });
     }
 
-    const result = db.recordMediaView(mediaId, userId);
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordMediaView(mediaId, userId, telemetry);
 
     return res.json({
       success: true,
@@ -652,8 +683,68 @@ router.post('/social/videos/:videoId/view', optionalAuth, (req: AuthenticatedReq
     const viewerId = canAdminDelegate(req)
       ? (req.body?.viewerId || req.body?.userId || req.headers['x-user-id'] || req.user?.id)
       : req.user?.id;
-    const result = db.recordMediaView(videoId, viewerId);
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordMediaView(videoId, viewerId, telemetry);
     return res.json({ success: true, viewsCount: result.viewsCount, views: result.viewsCount, data: result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/videos/watch & /api/videos/social/videos/:videoId/watch - Record watch duration / completion / replay / skip
+router.post('/watch', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const mediaId = req.body.mediaId || req.body.videoId || req.query.mediaId || req.query.videoId;
+    const viewerId = canAdminDelegate(req)
+      ? (req.body.viewerId || req.body.userId || req.headers['x-user-id'] || req.user?.id || req.query.userId)
+      : req.user?.id;
+
+    if (!mediaId) {
+      return res.status(400).json({ success: false, error: 'mediaId is required' });
+    }
+
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordWatchTelemetry(mediaId, viewerId, telemetry);
+    if (!result.success) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    return res.json({
+      success: true,
+      mediaId: result.mediaId,
+      completionRate: result.completionRate,
+      skipped: result.skipped,
+      data: result,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to record watch telemetry' });
+  }
+});
+
+router.post('/social/videos/:videoId/watch', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { videoId } = req.params;
+    const viewerId = canAdminDelegate(req)
+      ? (req.body?.viewerId || req.body?.userId || req.headers['x-user-id'] || req.user?.id)
+      : req.user?.id;
+    const telemetry = extractWatchTelemetry(req.body);
+    const result = db.recordWatchTelemetry(videoId, viewerId, telemetry);
+    if (!result.success) {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    return res.json({ success: true, data: result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/videos/interests - Inspect viewer's learned TikTok recommendation interests
+router.get('/interests', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const actorId = canAdminDelegate(req)
+      ? ((req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user!.id)
+      : req.user!.id;
+    const summary = db.getUserInterestSummary(actorId);
+    return res.json({ success: true, userId: actorId, ...summary, data: summary });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -857,8 +948,12 @@ router.get('/social/chat/threads', authenticate, (req: AuthenticatedRequest, res
 router.all('/social/search', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const q = ((req.query.q || req.query.query || req.body?.q || req.body?.query) as string) || '';
-    if (q && req.user?.id) {
-      db.addSearchHistory(req.user.id, q);
+    const searcherId = canAdminDelegate(req)
+      ? ((req.query.userId as string) || (req.body?.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id)
+      : req.user?.id;
+    if (q && searcherId) {
+      const canonicalSearcher = db.resolveCanonicalUserId(searcherId);
+      db.addSearchHistory(canonicalSearcher || searcherId, q);
     }
 
     const videos = db.getAllMedia({ search: q, mediaType: 'video' }).filter(item =>

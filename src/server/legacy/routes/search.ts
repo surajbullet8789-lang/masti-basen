@@ -36,6 +36,15 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       });
     }
 
+    const canDelegate = req.user?.role === 'admin' && req.authMethod === 'apiKey';
+    const searcherId = canDelegate
+      ? ((req.query.userId as string) || (req.headers['x-user-id'] as string) || req.user?.id)
+      : req.user?.id;
+    if (searcherId) {
+      const canonicalSearcher = db.resolveCanonicalUserId(searcherId);
+      db.addSearchHistory(canonicalSearcher || searcherId, rawQuery.trim());
+    }
+
     const cleanTagQuery = query.replace(/^#/, '');
 
     // 1. Search Videos (titles, descriptions/captions, hashtags, creator name)
