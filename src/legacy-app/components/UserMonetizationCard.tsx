@@ -55,17 +55,28 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   const [showWithdrawDrawer, setShowWithdrawDrawer] = useState(false);
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('Just now');
 
-  // Withdrawal form state
+  // Withdrawal & Payout Setup form state
   const [withdrawAmount, setWithdrawAmount] = useState<string>('');
-  const [withdrawMethod, setWithdrawMethod] = useState<'upi' | 'bank_transfer' | 'paytm'>('upi');
+  const [withdrawMethod, setWithdrawMethod] = useState<'upi' | 'phonepe' | 'bank_transfer' | 'paytm'>('upi');
   const [withdrawAccountInfo, setWithdrawAccountInfo] = useState<string>('');
+  const [withdrawOriginalName, setWithdrawOriginalName] = useState<string>('');
   const [withdrawAccountHolderName, setWithdrawAccountHolderName] = useState<string>('');
   const [withdrawBankName, setWithdrawBankName] = useState<string>('');
   const [withdrawAccountNumber, setWithdrawAccountNumber] = useState<string>('');
   const [withdrawIfsc, setWithdrawIfsc] = useState<string>('');
   const [withdrawUpiId, setWithdrawUpiId] = useState<string>('');
+  const [withdrawPhonePeUpiId, setWithdrawPhonePeUpiId] = useState<string>('');
   const [withdrawPanNumber, setWithdrawPanNumber] = useState<string>('');
   const [withdrawPanHolderName, setWithdrawPanHolderName] = useState<string>('');
+  const [withdrawPanVerified, setWithdrawPanVerified] = useState<boolean>(false);
+  const [withdrawCountry, setWithdrawCountry] = useState<string>('India');
+  const [withdrawState, setWithdrawState] = useState<string>('');
+  const [withdrawPost, setWithdrawPost] = useState<string>('');
+  const [withdrawZipCode, setWithdrawZipCode] = useState<string>('');
+  const [withdrawDistrict, setWithdrawDistrict] = useState<string>('');
+  const [withdrawMobileNumber, setWithdrawMobileNumber] = useState<string>('');
+  const [withdrawGmailAddress, setWithdrawGmailAddress] = useState<string>(userEmail || '');
+  const [savingSetup, setSavingSetup] = useState(false);
   const [withdrawSuccessInfo, setWithdrawSuccessInfo] = useState<PayoutTransaction | null>(null);
 
   // Simple unified controls state
@@ -94,14 +105,25 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   }, [data]);
 
   const populateFields = (item: MonetizationData) => {
-    const fallbackUpi = item.bankDetails?.upiId || '';
+    const bd = item.bankDetails || {};
+    const fallbackUpi = bd.upiId || '';
     if (!withdrawUpiId && fallbackUpi) setWithdrawUpiId(fallbackUpi);
-    if (!withdrawAccountHolderName) setWithdrawAccountHolderName(item.bankDetails?.accountHolderName || userName || '');
-    if (!withdrawBankName) setWithdrawBankName(item.bankDetails?.bankName || 'State Bank of India (SBI)');
-    if (!withdrawAccountNumber) setWithdrawAccountNumber(item.bankDetails?.accountNumber || '');
-    if (!withdrawIfsc) setWithdrawIfsc(item.bankDetails?.ifsc || '');
-    if (!withdrawPanNumber && item.bankDetails?.panNumber) setWithdrawPanNumber(item.bankDetails.panNumber);
-    if (!withdrawPanHolderName) setWithdrawPanHolderName(item.bankDetails?.panHolderName || item.bankDetails?.accountHolderName || userName || '');
+    if (!withdrawPhonePeUpiId && (bd.phonepeUpiId || fallbackUpi)) setWithdrawPhonePeUpiId(bd.phonepeUpiId || fallbackUpi);
+    if (!withdrawOriginalName) setWithdrawOriginalName(bd.originalName || bd.accountHolderName || userName || '');
+    if (!withdrawAccountHolderName) setWithdrawAccountHolderName(bd.accountHolderName || bd.originalName || userName || '');
+    if (!withdrawBankName) setWithdrawBankName(bd.bankName || 'State Bank of India (SBI)');
+    if (!withdrawAccountNumber && bd.accountNumber) setWithdrawAccountNumber(bd.accountNumber);
+    if (!withdrawIfsc && bd.ifsc) setWithdrawIfsc(bd.ifsc);
+    if (!withdrawPanNumber && bd.panNumber) setWithdrawPanNumber(bd.panNumber);
+    if (!withdrawPanHolderName) setWithdrawPanHolderName(bd.panHolderName || bd.originalName || bd.accountHolderName || userName || '');
+    if (bd.panVerified !== undefined) setWithdrawPanVerified(Boolean(bd.panVerified));
+    if (bd.country) setWithdrawCountry(bd.country);
+    if (!withdrawState && bd.state) setWithdrawState(bd.state);
+    if (!withdrawPost && bd.post) setWithdrawPost(bd.post);
+    if (!withdrawZipCode && bd.zipCode) setWithdrawZipCode(bd.zipCode);
+    if (!withdrawDistrict && bd.district) setWithdrawDistrict(bd.district);
+    if (!withdrawMobileNumber && bd.mobileNumber) setWithdrawMobileNumber(bd.mobileNumber);
+    if (!withdrawGmailAddress && (bd.gmailAddress || userEmail)) setWithdrawGmailAddress(bd.gmailAddress || userEmail || '');
     if (!withdrawAccountInfo && fallbackUpi) setWithdrawAccountInfo(fallbackUpi);
   };
 
@@ -249,6 +271,56 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
     }
   };
 
+  const handleSavePayoutSetup = async () => {
+    const cleanPan = withdrawPanNumber.trim().toUpperCase().replace(/\s+/g, '');
+    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      showToast('error', 'Valid PAN Card Required', 'Kripya sahi 10-character PAN Card Number dalein (e.g. ABCDE1234F).');
+      return;
+    }
+    setSavingSetup(true);
+    try {
+      const originalNameClean = withdrawOriginalName.trim() || withdrawAccountHolderName.trim() || userName || 'Masti Creator';
+      const holderNameClean = withdrawAccountHolderName.trim() || originalNameClean;
+      const phonepeClean = withdrawPhonePeUpiId.trim() || (withdrawMethod === 'phonepe' ? withdrawUpiId.trim() : '');
+      const upiClean = withdrawUpiId.trim() || phonepeClean;
+
+      const res = await api.savePayoutSetup({
+        userId,
+        method: withdrawMethod,
+        originalName: originalNameClean,
+        accountHolderName: holderNameClean,
+        bankName: withdrawBankName.trim() || undefined,
+        accountNumber: withdrawAccountNumber.trim() || undefined,
+        ifsc: withdrawIfsc.trim().toUpperCase() || undefined,
+        upiId: upiClean || undefined,
+        phonepeUpiId: phonepeClean || undefined,
+        panNumber: cleanPan || undefined,
+        panHolderName: withdrawPanHolderName.trim() || originalNameClean,
+        panVerified: withdrawPanVerified,
+        panVerificationStatus: withdrawPanVerified ? 'verified' : (cleanPan ? 'pending' : 'unverified'),
+        country: withdrawCountry.trim() || undefined,
+        state: withdrawState.trim() || undefined,
+        post: withdrawPost.trim() || undefined,
+        zipCode: withdrawZipCode.trim() || undefined,
+        district: withdrawDistrict.trim() || undefined,
+        mobileNumber: withdrawMobileNumber.trim() || undefined,
+        gmailAddress: withdrawGmailAddress.trim() || userEmail || undefined,
+      });
+      if (res.success && res.data) {
+        setData(res.data);
+        populateFields(res.data);
+        showToast('success', 'Payout Setup Saved!', `${originalNameClean} ke Bank, PhonePe UPI, PAN aur KYC Address details permanently save ho gaye!`);
+        if (onUpdate) onUpdate(res.data);
+      } else {
+        showToast('error', 'Save Failed', res.error || 'Could not save payout setup.');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err.message || 'Failed to save payout setup.');
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
   // Handle Withdrawal Request from Masti Bash
   const handleProcessWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -265,11 +337,13 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
       return;
     }
 
-    const holderName = withdrawAccountHolderName.trim() || userName || 'Masti Creator';
+    const originalName = withdrawOriginalName.trim() || withdrawAccountHolderName.trim() || userName || 'Masti Creator';
+    const holderName = withdrawAccountHolderName.trim() || originalName;
 
-    if (withdrawMethod === 'upi') {
-      if (!withdrawUpiId.trim()) {
-        showToast('error', 'UPI ID Required', 'Please enter a valid UPI ID (e.g. name@oksbi, 9876543210@paytm).');
+    if (withdrawMethod === 'upi' || withdrawMethod === 'phonepe') {
+      const activeUpi = withdrawMethod === 'phonepe' ? (withdrawPhonePeUpiId.trim() || withdrawUpiId.trim()) : (withdrawUpiId.trim() || withdrawPhonePeUpiId.trim());
+      if (!activeUpi) {
+        showToast('error', 'PhonePe / UPI ID Required', 'Please enter a valid PhonePe / UPI ID (e.g. 9876543210@ybl ya name@oksbi).');
         return;
       }
     } else {
@@ -289,9 +363,10 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
       const cleanBankName = withdrawBankName.trim() || 'State Bank of India (SBI)';
       const cleanAcNum = withdrawAccountNumber.trim();
       const cleanIfsc = withdrawIfsc.trim().toUpperCase();
-      const cleanUpi = withdrawUpiId.trim();
+      const cleanPhonePe = withdrawPhonePeUpiId.trim() || (withdrawMethod === 'phonepe' ? withdrawUpiId.trim() : '');
+      const cleanUpi = withdrawUpiId.trim() || cleanPhonePe;
       const cleanPan = withdrawPanNumber.trim().toUpperCase().replace(/\s+/g, '');
-      const cleanPanName = withdrawPanHolderName.trim() || holderName;
+      const cleanPanName = withdrawPanHolderName.trim() || originalName;
 
       if (!cleanPan || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
         setWithdrawing(false);
@@ -299,8 +374,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
         return;
       }
 
-      const summaryAccountInfo = withdrawMethod === 'upi'
-        ? `UPI: ${cleanUpi} (${holderName}) | PAN: ${cleanPan}`
+      const summaryAccountInfo = (withdrawMethod === 'upi' || withdrawMethod === 'phonepe')
+        ? `${withdrawMethod === 'phonepe' ? 'PhonePe UPI' : 'UPI'}: ${cleanPhonePe || cleanUpi} (${holderName}) | PAN: ${cleanPan}`
         : `Bank: ${cleanBankName}, A/C: ${cleanAcNum}, IFSC: ${cleanIfsc}, Holder: ${holderName} | PAN: ${cleanPan}`;
 
       const res = await api.requestPayout({
@@ -308,13 +383,24 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
         amount: amountNum,
         method: withdrawMethod,
         accountInfo: summaryAccountInfo,
+        originalName,
         accountHolderName: holderName,
-        bankName: withdrawMethod === 'bank_transfer' ? cleanBankName : undefined,
-        accountNumber: withdrawMethod === 'bank_transfer' ? cleanAcNum : undefined,
-        ifsc: withdrawMethod === 'bank_transfer' ? cleanIfsc : undefined,
-        upiId: withdrawMethod === 'upi' ? cleanUpi : undefined,
+        bankName: cleanAcNum ? cleanBankName : undefined,
+        accountNumber: cleanAcNum || undefined,
+        ifsc: cleanIfsc || undefined,
+        upiId: cleanUpi || undefined,
+        phonepeUpiId: cleanPhonePe || undefined,
         panNumber: cleanPan,
         panHolderName: cleanPanName,
+        panVerified: withdrawPanVerified,
+        panVerificationStatus: withdrawPanVerified ? 'verified' : 'pending',
+        country: withdrawCountry.trim() || undefined,
+        state: withdrawState.trim() || undefined,
+        post: withdrawPost.trim() || undefined,
+        zipCode: withdrawZipCode.trim() || undefined,
+        district: withdrawDistrict.trim() || undefined,
+        mobileNumber: withdrawMobileNumber.trim() || undefined,
+        gmailAddress: withdrawGmailAddress.trim() || userEmail || undefined,
       });
 
       if (res.success && res.data) {
@@ -323,10 +409,9 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
         showToast(
           'success',
           'Withdrawal Request Submitted!',
-          `₹${amountNum.toFixed(2)} withdrawal request successfully recorded for ${holderName}. Admin approval ke baad turant credit ho jayega!`
+          `₹${amountNum.toFixed(2)} withdrawal request successfully recorded for ${originalName}. Admin approval ke baad turant credit ho jayega!`
         );
 
-        // If backend returned updated monetization data, use it; otherwise refresh
         if (res.monetization) {
           setData(res.monetization);
           populateFields(res.monetization);
@@ -518,17 +603,80 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
           </div>
         </div>
 
-        {/* Display Bank/UPI Details for Admin */}
-        {canControl && data?.bankDetails && (data.bankDetails.upiId || data.bankDetails.accountNumber) && (
-          <div className="p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/20 text-xs">
-            <h5 className="text-[10px] uppercase font-bold text-indigo-300 mb-1.5 flex items-center gap-1.5">
-              <Building2 className="w-3 h-3" /> Registered Payment Details
-            </h5>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono text-slate-300">
-              {data.bankDetails.upiId && <p>UPI: {data.bankDetails.upiId}</p>}
-              {data.bankDetails.accountNumber && <p>A/C: {data.bankDetails.accountNumber}</p>}
-              {data.bankDetails.ifsc && <p>IFSC: {data.bankDetails.ifsc}</p>}
-              {data.bankDetails.accountHolderName && <p>Holder: {data.bankDetails.accountHolderName}</p>}
+        {/* Display Full Registered Bank / PhonePe UPI / PAN Verification / Address KYC Details for This User */}
+        {data?.bankDetails && (
+          data.bankDetails.upiId ||
+          data.bankDetails.phonepeUpiId ||
+          data.bankDetails.accountNumber ||
+          data.bankDetails.panNumber ||
+          data.bankDetails.mobileNumber ||
+          data.bankDetails.district ||
+          data.bankDetails.state
+        ) && (
+          <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/25 text-xs space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h5 className="text-[10px] uppercase font-bold text-indigo-300 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5" /> Registered Payout Setup & KYC Details
+              </h5>
+              <div className="flex items-center gap-1.5">
+                <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase border ${
+                  data.bankDetails.panVerified || data.bankDetails.panVerificationStatus === 'verified'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : data.bankDetails.panVerificationStatus === 'rejected'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                }`}>
+                  PAN {data.bankDetails.panVerified || data.bankDetails.panVerificationStatus === 'verified' ? 'Verified ✓' : (data.bankDetails.panVerificationStatus || 'Pending')}
+                </span>
+                {canControl && data.bankDetails.panNumber && !(data.bankDetails.panVerified || data.bankDetails.panVerificationStatus === 'verified') && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setSaving(true);
+                      try {
+                        const r = await api.verifyPayoutPan(userId, true, 'verified');
+                        if (r.success && r.monetization) {
+                          setData(r.monetization);
+                          populateFields(r.monetization);
+                          showToast('success', 'PAN Verified', `${userName} ka PAN Card verify ho gaya!`);
+                        }
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[9px] font-extrabold cursor-pointer"
+                  >
+                    Verify PAN ✓
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono text-slate-300">
+              {data.bankDetails.originalName && <p>Original Naam: <span className="text-white font-bold">{data.bankDetails.originalName}</span></p>}
+              {data.bankDetails.accountHolderName && <p>Account Holder: <span className="text-white">{data.bankDetails.accountHolderName}</span></p>}
+              {data.bankDetails.phonepeUpiId && <p>PhonePe UPI ID: <span className="text-violet-300 font-bold">{data.bankDetails.phonepeUpiId}</span></p>}
+              {data.bankDetails.upiId && data.bankDetails.upiId !== data.bankDetails.phonepeUpiId && <p>UPI ID: <span className="text-violet-300">{data.bankDetails.upiId}</span></p>}
+              {data.bankDetails.bankName && <p>Bank: <span className="text-indigo-200">{data.bankDetails.bankName}</span></p>}
+              {data.bankDetails.accountNumber && <p>A/C No: <span className="text-white font-bold">{data.bankDetails.accountNumber}</span></p>}
+              {data.bankDetails.ifsc && <p>IFSC: <span className="text-amber-300">{data.bankDetails.ifsc}</span></p>}
+              {data.bankDetails.panNumber && <p>PAN Number: <span className="text-amber-300 font-bold">{data.bankDetails.panNumber}</span></p>}
+              {data.bankDetails.panHolderName && <p>PAN Card Name: <span className="text-amber-200">{data.bankDetails.panHolderName}</span></p>}
+              {data.bankDetails.mobileNumber && <p>Mobile: <span className="text-emerald-300">{data.bankDetails.mobileNumber}</span></p>}
+              {data.bankDetails.gmailAddress && <p>Gmail: <span className="text-cyan-300 break-all">{data.bankDetails.gmailAddress}</span></p>}
+              {(data.bankDetails.country || data.bankDetails.state || data.bankDetails.district || data.bankDetails.post || data.bankDetails.zipCode) && (
+                <p className="sm:col-span-2">
+                  Address: <span className="text-slate-200">
+                    {[
+                      data.bankDetails.post ? `Post: ${data.bankDetails.post}` : '',
+                      data.bankDetails.district ? `Dist: ${data.bankDetails.district}` : '',
+                      data.bankDetails.state,
+                      data.bankDetails.country,
+                      data.bankDetails.zipCode ? `ZIP: ${data.bankDetails.zipCode}` : '',
+                    ].filter(Boolean).join(', ')}
+                  </span>
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -827,241 +975,309 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
                   Payout Method
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setWithdrawMethod('upi')}
-                    className={`px-3 py-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`px-2.5 py-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       withdrawMethod === 'upi'
                         ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/30'
                         : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
                     }`}
                   >
                     <QrCode className="w-4 h-4" />
-                    <span>⚡ UPI / QR Pay</span>
+                    <span>⚡ UPI Pay</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawMethod('phonepe')}
+                    className={`px-2.5 py-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      withdrawMethod === 'phonepe'
+                        ? 'bg-violet-600 text-white border-violet-500 shadow-md shadow-violet-600/30'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>📱 PhonePe</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setWithdrawMethod('bank_transfer')}
-                    className={`px-3 py-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`px-2.5 py-2.5 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       withdrawMethod === 'bank_transfer'
                         ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/30'
                         : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
                     }`}
                   >
                     <Building2 className="w-4 h-4" />
-                    <span>🏦 Bank Transfer (NEFT / IMPS)</span>
+                    <span>🏦 Bank</span>
                   </button>
                 </div>
               </div>
 
-              {/* Account Holder / Beneficiary Name */}
-              <div>
-                <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                  Account Holder / Beneficiary Name (Naam)
-                </label>
-                <input
-                  type="text"
-                  disabled={!isMonetizationActive || withdrawing}
-                  value={withdrawAccountHolderName}
-                  onChange={(e) => setWithdrawAccountHolderName(e.target.value)}
-                  placeholder="e.g. Raj Kali Kumar"
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                  required
-                />
-              </div>
-
-              {/* Conditional Inputs based on Method */}
-              {withdrawMethod === 'upi' ? (
-                <div className="space-y-2">
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                      UPI ID (GPay / PhonePe / Paytm / BHIM)
-                    </label>
-                    <input
-                      type="text"
-                      disabled={!isMonetizationActive || withdrawing}
-                      value={withdrawUpiId}
-                      onChange={(e) => setWithdrawUpiId(e.target.value)}
-                      placeholder="e.g. rajkali@oksbi ya 9876543210@paytm"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                      required
-                    />
-                  </div>
-                  {/* Quick UPI Handle suggestions */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] text-slate-400">Quick suggestions:</span>
-                    {['@oksbi', '@paytm', '@ybl', '@okhdfcbank', '@axl'].map((handle) => (
-                      <button
-                        key={handle}
-                        type="button"
-                        onClick={() => {
-                          const base = withdrawUpiId.includes('@') ? withdrawUpiId.split('@')[0] : withdrawUpiId;
-                          setWithdrawUpiId((base || 'rajkali') + handle);
-                        }}
-                        className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-[10px] text-emerald-400 border border-slate-800 font-mono"
-                      >
-                        {handle}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {/* Bank Name */}
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                      Bank Name (Bank Ka Naam)
-                    </label>
-                    <input
-                      type="text"
-                      disabled={!isMonetizationActive || withdrawing}
-                      value={withdrawBankName}
-                      onChange={(e) => setWithdrawBankName(e.target.value)}
-                      placeholder="e.g. State Bank of India, HDFC Bank, ICICI Bank"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                      required
-                    />
-                    <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                      {['SBI', 'HDFC Bank', 'ICICI Bank', 'Punjab National Bank', 'Bank of Baroda'].map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          onClick={() => setWithdrawBankName(b)}
-                          className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-[10px] text-indigo-300 border border-slate-800"
-                        >
-                          {b}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Account Number & IFSC */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                        Bank Account Number
-                      </label>
-                      <input
-                        type="text"
-                        disabled={!isMonetizationActive || withdrawing}
-                        value={withdrawAccountNumber}
-                        onChange={(e) => setWithdrawAccountNumber(e.target.value.replace(/\s+/g, ''))}
-                        placeholder="e.g. 39402560911"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                        IFSC Code (FCI / IFSC)
-                      </label>
-                      <input
-                        type="text"
-                        disabled={!isMonetizationActive || withdrawing}
-                        value={withdrawIfsc}
-                        onChange={(e) => setWithdrawIfsc(e.target.value.toUpperCase().replace(/\s+/g, ''))}
-                        placeholder="e.g. SBIN0007892"
-                        maxLength={11}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs uppercase focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                        required
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* PAN Card KYC Details */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-800/60">
+              {/* Original Name & Account Holder Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] font-bold text-amber-300 uppercase block mb-1">
-                    PAN Card Number (Avashyak)
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                    Original Name (Asli Naam)
                   </label>
                   <input
                     type="text"
-                    disabled={!isMonetizationActive || withdrawing}
-                    value={withdrawPanNumber}
-                    onChange={(e) => setWithdrawPanNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
-                    placeholder="e.g. ABCDE1234F"
-                    maxLength={10}
-                    className="w-full px-3 py-2 bg-slate-900 border border-amber-500/40 rounded-xl text-amber-200 font-mono text-xs uppercase focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                    disabled={withdrawing || savingSetup}
+                    value={withdrawOriginalName}
+                    onChange={(e) => setWithdrawOriginalName(e.target.value)}
+                    placeholder="e.g. Raj Kali Kumar"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                     required
                   />
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
-                    PAN Card Holder Name
+                    Account Holder Name
                   </label>
                   <input
                     type="text"
-                    disabled={!isMonetizationActive || withdrawing}
-                    value={withdrawPanHolderName}
-                    onChange={(e) => setWithdrawPanHolderName(e.target.value)}
-                    placeholder="Name as on PAN Card"
+                    disabled={withdrawing || savingSetup}
+                    value={withdrawAccountHolderName}
+                    onChange={(e) => setWithdrawAccountHolderName(e.target.value)}
+                    placeholder="Bank / UPI Holder Name"
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                   />
                 </div>
               </div>
 
-              {/* Review Summary Box */}
-              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-1">
-                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-                  Withdrawal Summary Preview
-                </span>
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>Amount:</span>
-                  <span className="font-bold text-emerald-400 font-mono">
-                    ₹{(parseFloat(withdrawAmount) || 0).toFixed(2)}
-                  </span>
+              {/* PhonePe UPI ID + UPI ID */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-violet-300 uppercase block mb-1">
+                    PhonePe UPI ID
+                  </label>
+                  <input
+                    type="text"
+                    disabled={withdrawing || savingSetup}
+                    value={withdrawPhonePeUpiId}
+                    onChange={(e) => setWithdrawPhonePeUpiId(e.target.value)}
+                    placeholder="e.g. 9876543210@ybl"
+                    className="w-full px-3 py-2 bg-slate-900 border border-violet-500/40 rounded-xl text-violet-200 font-mono text-xs focus:outline-none focus:border-violet-400 disabled:opacity-50"
+                  />
                 </div>
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>Beneficiary Name:</span>
-                  <span className="font-bold text-white">
-                    {withdrawAccountHolderName.trim() || userName || 'Masti Creator'}
-                  </span>
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                    UPI ID (GPay / Paytm / BHIM)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={withdrawing || savingSetup}
+                    value={withdrawUpiId}
+                    onChange={(e) => setWithdrawUpiId(e.target.value)}
+                    placeholder="e.g. rajkali@oksbi"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  />
                 </div>
-                <div className="flex items-center justify-between text-slate-300">
-                  <span>PAN Card:</span>
-                  <span className="font-mono font-bold text-amber-300">
-                    {withdrawPanNumber.trim().toUpperCase() || 'Required'}
-                    {withdrawPanHolderName.trim() ? ` (${withdrawPanHolderName.trim()})` : ''}
-                  </span>
+              </div>
+
+              {/* Bank Account Details (Always accessible for full Payout Setup) */}
+              <div className="space-y-2.5 p-3 rounded-xl bg-slate-950/60 border border-slate-800">
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                    Bank Name (Bank Ka Naam)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={withdrawing || savingSetup}
+                    value={withdrawBankName}
+                    onChange={(e) => setWithdrawBankName(e.target.value)}
+                    placeholder="e.g. State Bank of India, HDFC Bank"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  />
                 </div>
-                {withdrawMethod === 'upi' ? (
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span>UPI ID:</span>
-                    <span className="font-mono text-violet-300">
-                      {withdrawUpiId.trim() || 'Not set'}
-                    </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                      Bank Account Number
+                    </label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawAccountNumber}
+                      onChange={(e) => setWithdrawAccountNumber(e.target.value.replace(/\s+/g, ''))}
+                      placeholder="e.g. 39402560911"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    />
                   </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between text-slate-300">
-                      <span>Bank:</span>
-                      <span className="text-white">
-                        {withdrawBankName.trim() || 'Bank Transfer'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-300">
-                      <span>A/C & IFSC:</span>
-                      <span className="font-mono text-cyan-300">
-                        {withdrawAccountNumber.trim() || '---'} ({withdrawIfsc.trim().toUpperCase() || '---'})
-                      </span>
-                    </div>
-                  </>
-                )}
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                      IFSC Code
+                    </label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawIfsc}
+                      onChange={(e) => setWithdrawIfsc(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+                      placeholder="e.g. SBIN0007892"
+                      maxLength={11}
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs uppercase focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* PAN Card KYC Details + Verification Toggle */}
+              <div className="space-y-2 pt-2 border-t border-slate-800/60">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-amber-300 uppercase block mb-1">
+                      Permanent Account Number (PAN Card)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawPanNumber}
+                      onChange={(e) => setWithdrawPanNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
+                      placeholder="e.g. ABCDE1234F"
+                      maxLength={10}
+                      className="w-full px-3 py-2 bg-slate-900 border border-amber-500/40 rounded-xl text-amber-200 font-mono text-xs uppercase focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                      PAN Card Holder Name
+                    </label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawPanHolderName}
+                      onChange={(e) => setWithdrawPanHolderName(e.target.value)}
+                      placeholder="Name as on PAN Card"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={withdrawPanVerified}
+                    onChange={(e) => setWithdrawPanVerified(e.target.checked)}
+                    className="rounded bg-slate-900 border-slate-700 text-emerald-500"
+                  />
+                  <span className="font-semibold text-emerald-300">PAN Card Verified (Verification Status: {withdrawPanVerified ? 'VERIFIED' : 'PENDING'})</span>
+                </label>
+              </div>
+
+              {/* Address & Contact KYC: Country, State, District, Post, ZIP Code, Mobile Number, Gmail Address */}
+              <div className="space-y-2 pt-2 border-t border-slate-800/60">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 block">
+                  Address & Contact KYC Details
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                      Mobile Number
+                    </label>
+                    <input
+                      type="tel"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawMobileNumber}
+                      onChange={(e) => setWithdrawMobileNumber(e.target.value)}
+                      placeholder="e.g. 9876543210"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-emerald-200 font-mono text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">
+                      Gmail Address
+                    </label>
+                    <input
+                      type="email"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawGmailAddress}
+                      onChange={(e) => setWithdrawGmailAddress(e.target.value)}
+                      placeholder="e.g. creator@gmail.com"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-cyan-200 font-mono text-xs focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">Country</label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawCountry}
+                      onChange={(e) => setWithdrawCountry(e.target.value)}
+                      placeholder="India"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">State</label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawState}
+                      onChange={(e) => setWithdrawState(e.target.value)}
+                      placeholder="e.g. Bihar"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">District</label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawDistrict}
+                      onChange={(e) => setWithdrawDistrict(e.target.value)}
+                      placeholder="e.g. Patna"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">Post</label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawPost}
+                      onChange={(e) => setWithdrawPost(e.target.value)}
+                      placeholder="Post Office"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 uppercase block mb-1">ZIP / PIN Code</label>
+                    <input
+                      type="text"
+                      disabled={withdrawing || savingSetup}
+                      value={withdrawZipCode}
+                      onChange={(e) => setWithdrawZipCode(e.target.value)}
+                      placeholder="e.g. 800001"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800/80">
               <button
                 type="button"
                 onClick={() => setShowWithdrawDrawer(false)}
                 className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Close
+              </button>
+
+              <button
+                type="button"
+                disabled={savingSetup || withdrawing}
+                onClick={handleSavePayoutSetup}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingSetup ? 'Saving Setup...' : 'Save Payout Setup'}</span>
               </button>
 
               <button
@@ -1119,7 +1335,12 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                    To: {p.accountInfo} {p.panNumber ? `• PAN: ${p.panNumber}` : ''} • {formatDate(p.createdAt)}
+                    To: {p.accountInfo}
+                    {p.originalName ? ` • Naam: ${p.originalName}` : ''}
+                    {p.panNumber ? ` • PAN: ${p.panNumber} (${p.panVerified ? 'Verified' : (p.panVerificationStatus || 'Pending')})` : ''}
+                    {p.mobileNumber ? ` • Mob: ${p.mobileNumber}` : ''}
+                    {p.gmailAddress ? ` • ${p.gmailAddress}` : ''}
+                    {` • ${formatDate(p.createdAt)}`}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">

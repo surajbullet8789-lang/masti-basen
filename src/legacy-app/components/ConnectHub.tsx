@@ -23,7 +23,7 @@ export const ConnectHub: React.FC = () => {
   const [hubSection, setHubSection] = useState<'prompt' | 'sdk' | 'keys' | 'playground' | 'docs'>('prompt');
   
   // SDK Code tab state
-  const [selectedTech, setSelectedTech] = useState<'masti_360' | 'flutter' | 'android_native' | 'curl'>('masti_360');
+  const [selectedTech, setSelectedTech] = useState<'expo_sdk54' | 'masti_360' | 'flutter' | 'android_native' | 'curl'>('expo_sdk54');
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
   const [showKey, setShowKey] = useState<boolean>(false);
   
@@ -250,12 +250,19 @@ export const ConnectHub: React.FC = () => {
         • Supported "mode" tabs: "for_you" (default personalized TikTok ranking + guaranteed 0-follower discovery slots), "following" (creators the user follows), "latest" (chronological).
         • Every uploaded reel (even from a creator with 0 followers) enters MastiBase's cold-start discovery pool and reaches all audiences based on watch completion & engagement quality rate, while personalizing to what each viewer watches, likes, comments, saves, shares, and searches!
       - Map each item dynamically in your video list:
-        • Video Resource: item.videoUrl
+        • HLS Adaptive Master Playlist (PRIMARY FOR EXPO VIDEO): item.hlsMasterUrl ("${currentBaseUrl}/api/v1/hls/:id/master.m3u8")
+        • HLS Data Saver Playlist (260p/360p cap): item.dataSaverUrl ("${currentBaseUrl}/api/v1/hls/:id/master.m3u8?dataSaver=1")
+        • Direct MP4 Fallback: item.videoUrl
         • Thumbnail/Preview: item.thumbnailUrl
         • Multi-Quality Video Streams (260p, 360p, 460p, 720p, 1080p, Auto):
           - "item.qualities": Array of available resolutions with direct stream URLs
           - "item.qualityUrls": Map of direct streaming URLs ("1080p", "720p", "460p", "360p", "260p", "auto")
-          - Video Quality Switcher UI: Only show qualities present in item.qualities (default to "auto" when variants are still pending). When changed, switch source and seekTo(currentPosition).
+          - "item.adaptiveConfig": { tiers: { slow: ['260p','360p'], normal: ['460p','720p'], fast: ['1080p'] }, targetSegmentDuration: 2, preloadNextBytes: 524288 }
+          - "item.preloadHints": { nextVideoId, nextHlsMasterUrl, nextDataSaverUrl, nextThumbnailUrl, recommendedPreloadBytes }
+          - Adaptive Rules (TikTok/Instagram Style):
+            1) Auto Quality (default): Play item.hlsMasterUrl (or item.dataSaverUrl when Data Saver is ON). Slow net -> 260p/360p, Normal -> 460p/720p, Fast -> 1080p Full HD automatically as network speed changes!
+            2) Manual Quality Selection: Only show persisted qualities in item.qualities. When picked, switch source and seekTo(currentPosition). Never serve Original when a manual resolution file isn't ready.
+            3) Next-Video Pre-buffering: Prefetch item.preloadHints.nextHlsMasterUrl -> first 2s segment right after current reel starts playing (skip when Data Saver is ON).
         • Creator DP/Avatar & Profile: item.profile.avatarUrl, item.profile.name, item.profile.username, item.profile.id, item.profile.bio, item.profile.followersCount, item.profile.followingCount, item.profile.isVerified
         • Real Social Counts (Always read directly from server): item.social.views, item.social.likes, item.social.comments, item.social.shares, item.social.saves
         • Per-User Active State: item.social.isLiked, item.social.isFollowingCreator, item.social.isBookmarked
@@ -305,8 +312,10 @@ export const ConnectHub: React.FC = () => {
         • MastiBase automatically probes video dimensions and queues any new video as "qualityStatus": "pending" so MastiBase Auto Quality Builder generates separate real MP4 files (260p, 360p, 460p, 720p, 1080p without upscaling).
         • If your app pre-encodes MP4 variants on device, upload each MP4 to:
           POST "${currentBaseUrl}/api/v1/media/:id/quality/:quality" (where :quality is 260p | 360p | 460p | 720p | 1080p, multipart field "file")
-          and finalize with POST "${currentBaseUrl}/api/v1/media/:id/quality-status" { "qualityStatus": "ready" }.
-        • Feed endpoints ONLY advertise saved real qualityFiles ("item.qualities" & "item.qualityUrls"). Always select "auto" when saved variants are still pending.
+          and upload HLS playlists/segments to POST "${currentBaseUrl}/api/v1/media/:id/hls/:quality" (playlist + segment files),
+          then finalize with POST "${currentBaseUrl}/api/v1/media/:id/quality-status" { "qualityStatus": "ready" }.
+        • Feed endpoints ONLY advertise saved real qualityFiles ("item.qualities", "item.qualityUrls", "item.hlsMasterUrl"). Always select "auto" when saved variants are still pending.
+        • Original HD file is preserved safely untouched in Supabase Storage.
 
    E. CREATOR WALLET, AD REVENUE & EARNINGS:
       - Load Balance & Stats: GET "${currentBaseUrl}/api/v1/social/monetization/:email"
@@ -395,8 +404,16 @@ export const getReelsFeed = async () => {
   return data.data || [];
 };
 
-// 2.1 Switch Video Quality (1080p, 720p, 460p, 360p, 260p, auto)
-export const getVideoQualityUrl = (videoItem, quality = 'auto') => {
+// 2.1 Resolve Adaptive HLS / Quality Video Source (1080p, 720p, 460p, 360p, 260p, auto)
+export const getVideoQualityUrl = (videoItem, quality = 'auto', dataSaverEnabled = false) => {
+  if (quality === 'auto') {
+    if (dataSaverEnabled && videoItem.dataSaverUrl) {
+      return videoItem.dataSaverUrl;
+    }
+    if (videoItem.hlsMasterUrl || videoItem.hlsUrl) {
+      return videoItem.hlsMasterUrl || videoItem.hlsUrl;
+    }
+  }
   if (videoItem.qualityUrls && videoItem.qualityUrls[quality]) {
     return videoItem.qualityUrls[quality];
   }
@@ -451,15 +468,20 @@ export const getWalletData = async (userEmail) => {
   return data.data;
 };
 
-// 6. Request Instant UPI / Bank Payout (with PAN Card detail)
-export const requestPayout = async (userEmail, amount, method = 'upi', accountInfo, panNumber, panHolderName) => {
+// 6. Save Payout Setup & Request Withdrawal (Bank, PhonePe UPI, PAN Verification, Full KYC Address)
+export const savePayoutSetup = async (userId, setup) => {
+  const { data } = await client.post('/api/v1/social/monetization/payout-setup', {
+    userId,
+    ...setup,
+  });
+  return data;
+};
+
+export const requestPayout = async (userId, amount, details) => {
   const { data } = await client.post('/api/v1/social/monetization/payout', {
-    userId: userEmail,
+    userId,
     amount,
-    method,
-    accountInfo,
-    panNumber,
-    panHolderName
+    ...details,
   });
   return data;
 };
@@ -539,6 +561,283 @@ class MastiService {
     return data['sharesCount'] ?? 0;
   }
 }`;
+
+  const expoSdk54Code = `// ============================================================================
+// Masti Video - Expo SDK 54 Adaptive HLS Streaming Engine & Reels Player
+// Compatible with existing Splash Screen, Logo, Login & Profile Design.
+// Install: npx expo install expo-video @react-native-community/netinfo @react-native-async-storage/async-storage
+// ============================================================================
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
+import { useVideoPlayer, VideoView, type VideoSource } from 'expo-video';
+import NetInfo, { NetInfoStateType } from '@react-native-community/netinfo';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const MASTI_BASE_URL = '${currentBaseUrl}';
+const API_KEY = '${activeApiKey}';
+const STORAGE_DATA_SAVER_KEY = 'masti_expo_data_saver';
+const STORAGE_QUALITY_KEY = 'masti_expo_preferred_quality';
+
+export type NetworkTier = 'slow' | 'normal' | 'fast';
+export type QualityChoice = 'auto' | '1080p' | '720p' | '460p' | '360p' | '260p';
+
+const prefetchedNextIds = new Set<string>();
+
+export function classifyNetInfoTier(
+  state: {
+    type?: NetInfoStateType;
+    details?: { cellularGeneration?: string; linkSpeed?: number; rxLinkSpeedMbps?: number } | null;
+  },
+  bufferHealthSec: number = 4.0
+): { tier: NetworkTier; networkType: string; downlinkMbps: number } {
+  const rxMbps = state.details?.rxLinkSpeedMbps ?? state.details?.linkSpeed ?? 5.0;
+  if (state.type === NetInfoStateType.wifi || state.type === NetInfoStateType.ethernet) {
+    const healthy = bufferHealthSec >= 2.0 && rxMbps >= 8.0;
+    return { tier: healthy ? 'fast' : 'normal', networkType: healthy ? '5g' : '4g', downlinkMbps: rxMbps };
+  }
+  const gen = state.details?.cellularGeneration;
+  if (gen === '2g' || gen === '3g') {
+    return { tier: 'slow', networkType: gen, downlinkMbps: Math.min(rxMbps, 1.2) };
+  }
+  if (gen === '5g') {
+    // Weak 5G or low buffer health (< 2s) downgrades to 4G tier instead of forcing 1080p
+    const strong5g = rxMbps >= 8.0 && bufferHealthSec >= 2.0;
+    return { tier: strong5g ? 'fast' : 'normal', networkType: '5g', downlinkMbps: rxMbps };
+  }
+  // 4G default: strictly 360p-480p (460p)
+  return { tier: 'normal', networkType: '4g', downlinkMbps: rxMbps };
+}
+
+export async function prefetchNextReelHls(
+  nextItem: {
+    id: string;
+    hlsMasterUrl?: string;
+    dataSaverUrl?: string;
+    preloadHints?: { nextHlsMasterUrl?: string };
+  } | null | undefined,
+  dataSaverEnabled: boolean
+) {
+  if (!nextItem?.id || dataSaverEnabled || prefetchedNextIds.has(nextItem.id)) return;
+  prefetchedNextIds.add(nextItem.id);
+  try {
+    const masterUrl =
+      nextItem.preloadHints?.nextHlsMasterUrl ||
+      nextItem.hlsMasterUrl ||
+      \`\${MASTI_BASE_URL}/api/v1/hls/\${nextItem.id}/master.m3u8\`;
+    const headers = { 'x-api-key': API_KEY };
+    const masterRes = await fetch(masterUrl, { headers });
+    if (!masterRes.ok) return;
+    const masterText = await masterRes.text();
+    const variantUri = masterText
+      .split(/\\r?\\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#'));
+    if (!variantUri) return;
+    const variantRes = await fetch(variantUri, { headers });
+    if (!variantRes.ok) return;
+    const variantText = await variantRes.text();
+    const firstSegUri = variantText
+      .split(/\\r?\\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#'));
+    if (firstSegUri) {
+      await fetch(firstSegUri, { headers });
+    }
+  } catch {
+    prefetchedNextIds.delete(nextItem.id);
+  }
+}
+
+export function useAdaptiveStreamingPrefs() {
+  const [dataSaverEnabled, setDataSaverEnabled] = useState(false);
+  const [selectedQuality, setSelectedQuality] = useState<QualityChoice>('auto');
+  const [bufferHealthSec, setBufferHealthSec] = useState(4.0);
+  const [netState, setNetState] = useState<{ tier: NetworkTier; networkType: string; downlinkMbps: number }>({
+    tier: 'normal',
+    networkType: '4g',
+    downlinkMbps: 5.0,
+  });
+
+  useEffect(() => {
+    AsyncStorage.getItem(STORAGE_DATA_SAVER_KEY).then((v) => {
+      if (v === 'true') setDataSaverEnabled(true);
+    });
+    AsyncStorage.getItem(STORAGE_QUALITY_KEY).then((v) => {
+      if (v) setSelectedQuality(v as QualityChoice);
+    });
+    const unsub = NetInfo.addEventListener((state) => {
+      setNetState(classifyNetInfoTier(state as any, bufferHealthSec));
+    });
+    return () => unsub();
+  }, [bufferHealthSec]);
+
+  const toggleDataSaver = useCallback(async () => {
+    const next = !dataSaverEnabled;
+    setDataSaverEnabled(next);
+    await AsyncStorage.setItem(STORAGE_DATA_SAVER_KEY, String(next));
+    if (next) {
+      setSelectedQuality('auto');
+      await AsyncStorage.setItem(STORAGE_QUALITY_KEY, 'auto');
+    }
+  }, [dataSaverEnabled]);
+
+  const selectQuality = useCallback(async (q: QualityChoice) => {
+    setSelectedQuality(q);
+    await AsyncStorage.setItem(STORAGE_QUALITY_KEY, q);
+    if (q !== 'auto' && dataSaverEnabled) {
+      setDataSaverEnabled(false);
+      await AsyncStorage.setItem(STORAGE_DATA_SAVER_KEY, 'false');
+    }
+  }, [dataSaverEnabled]);
+
+  return {
+    dataSaverEnabled,
+    selectedQuality,
+    networkTier: netState.tier,
+    networkType: netState.networkType,
+    downlinkMbps: netState.downlinkMbps,
+    bufferHealthSec,
+    setBufferHealthSec,
+    toggleDataSaver,
+    selectQuality,
+  };
+}
+
+export const MastiAdaptiveVideoPlayer: React.FC<{
+  item: any;
+  nextItem?: any;
+  isActive: boolean;
+}> = ({ item, nextItem, isActive }) => {
+  const {
+    dataSaverEnabled,
+    selectedQuality,
+    networkTier,
+    networkType,
+    downlinkMbps,
+    bufferHealthSec,
+    setBufferHealthSec,
+    toggleDataSaver,
+    selectQuality,
+  } = useAdaptiveStreamingPrefs();
+  const [isBuffering, setIsBuffering] = useState(true);
+  const resumePositionRef = useRef(0);
+  const activeItemIdRef = useRef<string | null>(item?.id || null);
+
+  const buildVideoSource = (): VideoSource => {
+    const maxQualityParam =
+      selectedQuality === 'auto'
+        ? dataSaverEnabled || networkTier === 'slow'
+          ? '&maxQuality=360p'
+          : networkTier === 'normal'
+          ? '&maxQuality=460p'
+          : downlinkMbps >= 14.0 && bufferHealthSec >= 4.0
+          ? ''
+          : '&maxQuality=720p'
+        : '';
+
+    if (selectedQuality !== 'auto' && item?.qualityUrls?.[selectedQuality]) {
+      return {
+        uri: item.qualityUrls[selectedQuality],
+        headers: { 'x-api-key': API_KEY },
+      };
+    }
+
+    const hlsUri = \`\${MASTI_BASE_URL}/api/v1/hls/\${item.id}/master.m3u8?dataSaver=\${dataSaverEnabled ? '1' : '0'}&networkType=\${networkType}&downlinkMbps=\${downlinkMbps}&bufferHealth=\${bufferHealthSec}\${maxQualityParam}\`;
+    return {
+      uri: hlsUri,
+      contentType: 'hls',
+      headers: { 'x-api-key': API_KEY },
+    };
+  };
+
+  const player = useVideoPlayer(buildVideoSource(), (p) => {
+    p.loop = true;
+    p.muted = false;
+    p.volume = 1.0;
+    p.staysActiveInBackground = false;
+  });
+
+  useEffect(() => {
+    const sub = player.addListener('statusChange', ({ status }) => {
+      setIsBuffering(status === 'loading');
+      if (status === 'loading') {
+        setBufferHealthSec(1.0);
+      } else if (status === 'readyToPlay') {
+        const bufferedAhead = Math.max(0, (player.bufferedPosition || 0) - (player.currentTime || 0));
+        setBufferHealthSec(Number(bufferedAhead.toFixed(2)));
+        if (isActive) {
+          if (resumePositionRef.current > 0) {
+            player.currentTime = resumePositionRef.current;
+            resumePositionRef.current = 0;
+          }
+          player.play();
+          if (nextItem) {
+            prefetchNextReelHls(nextItem, dataSaverEnabled);
+          }
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [player, isActive, nextItem?.id, dataSaverEnabled]);
+
+  useEffect(() => {
+    if (isActive) {
+      player.play();
+    } else {
+      player.pause();
+    }
+  }, [isActive, player]);
+
+  useEffect(() => {
+    const isSameVideo = activeItemIdRef.current === (item?.id || null);
+    resumePositionRef.current = isSameVideo ? (player.currentTime || 0) : 0;
+    activeItemIdRef.current = item?.id || null;
+    player.replace(buildVideoSource());
+  }, [selectedQuality, dataSaverEnabled, networkTier, item?.id]);
+
+  return (
+    <View style={styles.container}>
+      <VideoView
+        player={player}
+        style={styles.video}
+        contentFit="cover"
+        nativeControls={false}
+      />
+
+      {isBuffering && (
+        <View style={styles.loaderOverlay}>
+          <ActivityIndicator size="large" color="#A855F7" />
+        </View>
+      )}
+
+      {/* Compact Top-Right Quality & Data Saver Controls */}
+      <View style={styles.controlsBar}>
+        <TouchableOpacity style={styles.chip} onPress={toggleDataSaver}>
+          <Text style={styles.chipText}>
+            {dataSaverEnabled ? 'Data Saver: ON' : \`Net: \${networkTier.toUpperCase()}\`}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.chip}
+          onPress={() => selectQuality(selectedQuality === 'auto' ? '720p' : 'auto')}
+        >
+          <Text style={styles.chipText}>
+            {selectedQuality === 'auto' ? 'Quality: Auto HLS' : selectedQuality}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#000' },
+  video: { flex: 1 },
+  loaderOverlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  controlsBar: { position: 'absolute', top: 48, right: 12, flexDirection: 'row', gap: 8 },
+  chip: { backgroundColor: 'rgba(15,23,42,0.82)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  chipText: { color: '#F8FAFC', fontSize: 11, fontWeight: '700' },
+});`;
 
   const androidCode = `// MastiApi.kt
 package com.mastivideo.app
@@ -829,7 +1128,15 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
         <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-3">
             {/* Tech Selector */}
-            <div className="flex items-center gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800">
+            <div className="flex items-center gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800 flex-wrap">
+              <button
+                onClick={() => setSelectedTech('expo_sdk54')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  selectedTech === 'expo_sdk54' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Expo SDK 54 (Adaptive HLS)
+              </button>
               <button
                 onClick={() => setSelectedTech('masti_360')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
@@ -866,7 +1173,16 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
 
             <button
               onClick={() => {
-                const code = selectedTech === 'masti_360' ? masti360FullCode : selectedTech === 'flutter' ? flutterCode : selectedTech === 'android_native' ? androidCode : curlCode;
+                const code =
+                  selectedTech === 'expo_sdk54'
+                    ? expoSdk54Code
+                    : selectedTech === 'masti_360'
+                    ? masti360FullCode
+                    : selectedTech === 'flutter'
+                    ? flutterCode
+                    : selectedTech === 'android_native'
+                    ? androidCode
+                    : curlCode;
                 copyText(code, 'sdk_code_copy');
               }}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl flex items-center gap-2 transition-all shadow-md"
@@ -878,6 +1194,7 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
 
           <div className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden">
             <pre className="p-4 text-xs font-mono text-emerald-400 overflow-x-auto max-h-[500px] overflow-y-auto leading-relaxed">
+              {selectedTech === 'expo_sdk54' && expoSdk54Code}
               {selectedTech === 'masti_360' && masti360FullCode}
               {selectedTech === 'flutter' && flutterCode}
               {selectedTech === 'android_native' && androidCode}
@@ -1141,6 +1458,18 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
                   <td className="py-3 px-3 text-slate-400 font-sans">Updated qualityFiles, qualities & qualityUrls</td>
                 </tr>
                 <tr>
+                  <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 font-bold">GET</span></td>
+                  <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/hls/:id/master.m3u8</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">HLS Adaptive Bitrate master playlist (?dataSaver=1, ?maxQuality=720p)</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">application/vnd.apple.mpegurl ABR manifest</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
+                  <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/media/:id/hls/:quality</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">Upload HLS variant index.m3u8 & 2s TS/CMAF segments to storage</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">Saved hlsFiles, hlsMasterUrl & dataSaverUrl</td>
+                </tr>
+                <tr>
                   <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
                   <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/social/like</td>
                   <td className="py-3 px-3 text-slate-300 font-sans">Like / Heart a video reel</td>
@@ -1160,9 +1489,15 @@ curl -X GET "${currentBaseUrl}/api/v1/admob" \\
                 </tr>
                 <tr>
                   <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
+                  <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/social/monetization/payout-setup</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">Save Bank, PhonePe UPI, PAN Verification, Original Name & Address KYC</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">Saved creator payout setup object</td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-3"><span className="px-2 py-0.5 rounded bg-blue-950 text-blue-400 font-bold">POST</span></td>
                   <td className="py-3 px-3 text-indigo-300 font-bold">/api/v1/social/monetization/payout</td>
-                  <td className="py-3 px-3 text-slate-300 font-sans">Request UPI withdrawal</td>
-                  <td className="py-3 px-3 text-slate-400 font-sans">Payout transaction status</td>
+                  <td className="py-3 px-3 text-slate-300 font-sans">Request Bank / PhonePe / UPI withdrawal with full KYC</td>
+                  <td className="py-3 px-3 text-slate-400 font-sans">Payout transaction & updated wallet</td>
                 </tr>
               </tbody>
             </table>

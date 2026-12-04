@@ -72,6 +72,73 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { isAuthenticated } = useAuth();
   const { showToast } = useToast();
+  const [urlInput, setUrlInput] = useState('');
+
+  const normalizeVideoInputUrl = (raw: string): string | null => {
+    let candidate = raw.trim();
+    if (!candidate) return null;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+      if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$|\?|#)/.test(candidate)) {
+        candidate = `https://${candidate}`;
+      } else {
+        return null;
+      }
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  };
+
+  const deriveTitleFromUrl = (url: string): string => {
+    try {
+      const parsed = new URL(url);
+      const base = parsed.pathname.split('/').filter(Boolean).pop() || '';
+      const clean = decodeURIComponent(base).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      return clean || 'Imported Video';
+    } catch {
+      return 'Imported Video';
+    }
+  };
+
+  const probeRemoteVideoMetadata = (url: string): Promise<{ duration?: number; width?: number; height?: number; qualityBadge?: string }> => {
+    return new Promise((resolve) => {
+      if (typeof document === 'undefined' || url.toLowerCase().includes('.m3u8')) {
+        resolve({});
+        return;
+      }
+      const video = document.createElement('video');
+      let finished = false;
+      const done = (meta: { duration?: number; width?: number; height?: number; qualityBadge?: string }) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        video.removeAttribute('src');
+        resolve(meta);
+      };
+      const timer = window.setTimeout(() => done({}), 3500);
+      video.preload = 'metadata';
+      video.onloadedmetadata = () => {
+        const duration = Number.isFinite(video.duration) ? video.duration : undefined;
+        const width = video.videoWidth || undefined;
+        const height = video.videoHeight || undefined;
+        let qualityBadge: string | undefined;
+        if (width && height) {
+          if (width >= 3800 || height >= 2000) qualityBadge = '4K UHD';
+          else if (width >= 2400 || height >= 1400) qualityBadge = '2K QHD';
+          else if (width >= 1800 || height >= 1000) qualityBadge = '1080p FHD';
+          else if (width >= 1200 || height >= 700) qualityBadge = '720p HD';
+          else qualityBadge = 'SD';
+        }
+        done({ duration, width, height, qualityBadge });
+      };
+      video.onerror = () => done({});
+      video.src = url;
+    });
+  };
 
   const extractMediaMetadata = (file: File, mediaType: 'video' | 'audio' | 'image'): Promise<{ duration?: number; width?: number; height?: number; qualityBadge?: string }> => {
     return new Promise((resolve) => {
@@ -258,6 +325,64 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
         } catch (e: any) {
           console.warn('Could not auto-upload poster file, proceeding with media upload:', e?.message || 'Upload error');
         }
+      }
+
+      if (item.isUrlImport && item.importedUrl) {
+        try {
+          setQueue(prev => prev.map(q => q.id === item.id ? { ...q, progress: 45, error: undefined } : q));
+          const urlRes = await api.uploadUrl(
+            item.importedUrl,
+            item.title?.trim() || deriveTitleFromUrl(item.importedUrl),
+            item.caption?.trim() || '',
+            folder,
+            tagsInput,
+            {
+              soundtrackTitle: item.soundtrackTitle?.trim() || undefined,
+              audioUrl: item.audioUrl?.trim() || undefined,
+              posterUrl: posterUrlToAttach,
+              duration: item.duration,
+              width: item.width,
+              height: item.height,
+            }
+          );
+
+          if (urlRes.success && urlRes.data) {
+            const uploaded = urlRes.data;
+            setQueue(prev => prev.map(q => q.id === item.id ? {
+              ...q,
+              status: 'completed',
+              uploadedMedia: uploaded,
+              uploadedUrl: uploaded.fileUrl || item.importedUrl,
+              progress: 100,
+              error: undefined,
+            } : q));
+          } else {
+            hadFailure = true;
+            setQueue(prev => prev.map(q => q.id === item.id ? {
+              ...q,
+              status: 'error',
+              error: urlRes.error || 'Video URL upload failed',
+            } : q));
+          }
+        } catch (err: any) {
+          hadFailure = true;
+          setQueue(prev => prev.map(q => q.id === item.id ? {
+            ...q,
+            status: 'error',
+            error: err?.message || 'Video URL upload failed',
+          } : q));
+        }
+        continue;
+      }
+
+      if (!item.file) {
+        hadFailure = true;
+        setQueue(prev => prev.map(q => q.id === item.id ? {
+          ...q,
+          status: 'error',
+          error: 'No file or URL found for this queue item.',
+        } : q));
+        continue;
       }
 
       const metadataMap: Record<string, { duration?: number; width?: number; height?: number; posterUrl?: string }> = {};
@@ -528,72 +653,162 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Import Video via Link (URL)</h3>
-              <p className="text-xs text-slate-400">Paste any video or social link to publish as Sponsored Ad</p>
+              <p className="text-xs text-slate-400">Paste any MP4 / HLS / CDN video link to queue or publish directly</p>
             </div>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
               id="direct_video_url_input"
               type="url"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
               placeholder="https://... paste video link here"
               className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-purple-500"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  const val = (e.target as HTMLInputElement).value.trim();
-                  if (val) {
-                    const id = Math.random().toString(36).substring(2, 9);
-                    const newItem: UploadQueueItem = {
-                      id,
-                      isUrlImport: true,
-                      importedUrl: val,
-                      previewUrl: val,
-                      mediaType: 'video',
-                      progress: 0,
-                      status: 'pending',
-                      title: 'Sponsored Video Ad',
-                      caption: '#Sponsored #Ad Check this out'
-                    };
-                    setQueue(prev => [newItem, ...prev]);
-                    (e.target as HTMLInputElement).value = '';
-                    showToast('success', 'Link Added to Queue', 'Ready to publish as sponsored video!');
+                  const normalized = normalizeVideoInputUrl(urlInput);
+                  if (!normalized) {
+                    showToast('error', 'Enter Valid URL', 'Please paste a valid https:// or http:// video link.');
+                    return;
                   }
-                }
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const inputEl = document.getElementById('direct_video_url_input') as HTMLInputElement;
-                const val = inputEl?.value.trim();
-                if (val) {
                   const id = Math.random().toString(36).substring(2, 9);
                   const newItem: UploadQueueItem = {
                     id,
                     isUrlImport: true,
-                    importedUrl: val,
-                    previewUrl: val,
+                    importedUrl: normalized,
+                    previewUrl: normalized,
                     mediaType: 'video',
                     progress: 0,
                     status: 'pending',
-                    title: 'Sponsored Video Ad',
-                    caption: '#Sponsored #Ad Check this out'
+                    title: deriveTitleFromUrl(normalized),
+                    caption: '',
+                    isDetailsExpanded: true
                   };
                   setQueue(prev => [newItem, ...prev]);
-                  if (inputEl) inputEl.value = '';
-                  showToast('success', 'Link Added to Queue', 'Ready to publish as sponsored video!');
-                } else {
-                  showToast('error', 'Enter Valid URL', 'Please paste a video link first.');
+                  setUrlInput('');
+                  showToast('success', 'Link Added to Queue', 'Click Start Upload below to publish this video link.');
+                  probeRemoteVideoMetadata(normalized).then((meta) => {
+                    if (meta.duration || meta.width || meta.height || meta.qualityBadge) {
+                      setQueue(prev => prev.map(q => q.id === id ? { ...q, ...meta } : q));
+                    }
+                  });
                 }
               }}
-              className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold rounded-xl shadow-md transition-all shrink-0 flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Link</span>
-            </button>
+            />
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const normalized = normalizeVideoInputUrl(urlInput);
+                  if (!normalized) {
+                    showToast('error', 'Enter Valid URL', 'Please paste a valid https:// or http:// video link.');
+                    return;
+                  }
+                  const id = Math.random().toString(36).substring(2, 9);
+                  const newItem: UploadQueueItem = {
+                    id,
+                    isUrlImport: true,
+                    importedUrl: normalized,
+                    previewUrl: normalized,
+                    mediaType: 'video',
+                    progress: 0,
+                    status: 'pending',
+                    title: deriveTitleFromUrl(normalized),
+                    caption: '',
+                    isDetailsExpanded: true
+                  };
+                  setQueue(prev => [newItem, ...prev]);
+                  setUrlInput('');
+                  showToast('success', 'Link Added to Queue', 'Click Start Upload below to publish this video link.');
+                  probeRemoteVideoMetadata(normalized).then((meta) => {
+                    if (meta.duration || meta.width || meta.height || meta.qualityBadge) {
+                      setQueue(prev => prev.map(q => q.id === id ? { ...q, ...meta } : q));
+                    }
+                  });
+                }}
+                className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Link</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={async () => {
+                  if (!isAuthenticated) {
+                    showToast('error', 'Authentication Required', 'Please sign in first to upload video links.');
+                    return;
+                  }
+                  const normalized = normalizeVideoInputUrl(urlInput);
+                  if (!normalized) {
+                    showToast('error', 'Enter Valid URL', 'Please paste a valid https:// or http:// video link.');
+                    return;
+                  }
+                  const id = Math.random().toString(36).substring(2, 9);
+                  const derivedTitle = deriveTitleFromUrl(normalized);
+                  const queuedItem: UploadQueueItem = {
+                    id,
+                    isUrlImport: true,
+                    importedUrl: normalized,
+                    previewUrl: normalized,
+                    mediaType: 'video',
+                    progress: 45,
+                    status: 'uploading',
+                    title: derivedTitle,
+                    caption: '',
+                    isDetailsExpanded: false
+                  };
+                  setQueue(prev => [queuedItem, ...prev]);
+                  setUrlInput('');
+                  setIsUploading(true);
+                  try {
+                    const meta = await probeRemoteVideoMetadata(normalized);
+                    const res = await api.uploadUrl(normalized, derivedTitle, '', folder, tagsInput, {
+                      duration: meta.duration,
+                      width: meta.width,
+                      height: meta.height,
+                    });
+                    if (res.success && res.data) {
+                      setQueue(prev => prev.map(q => q.id === id ? {
+                        ...q,
+                        ...meta,
+                        status: 'completed',
+                        uploadedMedia: res.data,
+                        uploadedUrl: res.data.fileUrl || normalized,
+                        progress: 100
+                      } : q));
+                      showToast('success', 'Video URL Uploaded', 'Your video link is now live in Media Library.');
+                      onUploadComplete?.();
+                    } else {
+                      setQueue(prev => prev.map(q => q.id === id ? {
+                        ...q,
+                        status: 'error',
+                        error: res.error || 'Video URL upload failed'
+                      } : q));
+                      showToast('error', 'URL Upload Failed', res.error || 'Could not upload video URL');
+                    }
+                  } catch (err: any) {
+                    setQueue(prev => prev.map(q => q.id === id ? {
+                      ...q,
+                      status: 'error',
+                      error: err?.message || 'Video URL upload failed'
+                    } : q));
+                    showToast('error', 'URL Upload Failed', err?.message || 'Could not upload video URL');
+                  } finally {
+                    setIsUploading(false);
+                  }
+                }}
+                className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold rounded-xl shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <UploadCloud className="w-3.5 h-3.5" />
+                <span>Upload URL</span>
+              </button>
+            </div>
           </div>
-          <p className="text-[11px] text-slate-500">Press Enter or click Add Link to push into upload queue.</p>
+          <p className="text-[11px] text-slate-500">Click Upload URL for instant upload, or Add Link to edit title/tags before uploading.</p>
         </div>
       </div>
 
@@ -634,15 +849,15 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                 <div className="flex items-center gap-3.5 p-3.5">
                   {/* Thumbnail / Icon */}
                   <div className="relative w-12 h-12 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                    {item.posterPreviewUrl ? (
+                    {item.posterPreviewUrl?.trim() ? (
                       <>
-                        <img src={item.posterPreviewUrl} alt="Poster" className="w-full h-full object-cover" />
+                        <img src={item.posterPreviewUrl.trim()} alt="Poster" className="w-full h-full object-cover" />
                         <div className="absolute bottom-0 inset-x-0 bg-amber-500 text-slate-950 text-[8px] font-bold text-center py-0.2">
                           POSTER
                         </div>
                       </>
-                    ) : item.mediaType === 'image' ? (
-                      <img src={item.previewUrl} alt={item.file.name} className="w-full h-full object-cover" />
+                    ) : item.mediaType === 'image' && item.previewUrl?.trim() ? (
+                      <img src={item.previewUrl.trim()} alt={item.file?.name || item.title || 'Media'} className="w-full h-full object-cover" />
                     ) : item.mediaType === 'audio' ? (
                       <div className="w-full h-full bg-gradient-to-tr from-amber-600/20 to-rose-600/20 flex items-center justify-center">
                         <Music className="w-5 h-5 text-amber-400" />
@@ -657,7 +872,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs font-bold text-white truncate max-w-xs">
-                          {item.title || item.file.name}
+                          {item.title || item.file?.name || item.importedUrl || 'Video Link'}
                         </span>
                         {item.posterPreviewUrl && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/30 text-amber-300 font-mono text-[9px] font-bold shrink-0">
@@ -676,7 +891,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                         )}
                       </div>
                       <span className="text-[11px] text-slate-400 shrink-0 font-mono">
-                        {item.file ? formatBytes(item.file.size) : 'URL Link (1.2 MB)'}
+                        {item.file ? formatBytes(item.file.size) : 'Video URL'}
                       </span>
                     </div>
 
@@ -715,7 +930,7 @@ export const UploadHub: React.FC<UploadHubProps> = ({ onUploadComplete, onNaviga
                                 if (pFile) {
                                   const preview = URL.createObjectURL(pFile);
                                   setQueue(prev => prev.map(q => q.id === item.id ? { ...q, posterFile: pFile, posterPreviewUrl: preview } : q));
-                                  showToast('info', 'Poster Attached', `Cover set for ${item.file.name}`);
+                                  showToast('info', 'Poster Attached', `Cover set for ${item.file?.name || item.title || 'media'}`);
                                 }
                               }}
                             />

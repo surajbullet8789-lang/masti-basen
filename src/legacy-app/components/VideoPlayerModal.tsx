@@ -9,6 +9,18 @@ import { CommentsDrawer } from './CommentsDrawer.js';
 import { RichCaption } from './RichCaption.js';
 import { Button } from '@/components/ui/button';
 import { restorePlaybackQuality } from '../utils/playbackQuality';
+import Hls from 'hls.js';
+import {
+  readBrowserNetworkSnapshot,
+  selectAdaptiveQuality,
+  computeBufferHealthSeconds,
+  computeHlsAutoLevelCapIndex,
+  getSavedDataSaverEnabled,
+  setSavedDataSaverEnabled,
+  buildHlsMasterStreamUrl,
+  prebufferNextVideo,
+  type NetworkSnapshot,
+} from '../utils/adaptiveStreaming';
 import {
   X,
   Play,
@@ -46,7 +58,10 @@ import {
   Save,
   Settings,
   Sliders,
-  Eye
+  Eye,
+  Wifi,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 const UniqueMastiVerifiedBadge = ({ className = "w-3.5 h-3.5" }: { className?: string }) => (
@@ -73,11 +88,22 @@ interface VideoPlayerModalProps {
   media: MediaFile | null;
   onClose: () => void;
   onMediaUpdated?: (updated: MediaFile) => void;
+  nextVideo?: MediaFile | null;
+  prevVideo?: MediaFile | null;
+  onSelectVideo?: (media: MediaFile) => void;
 }
 
-export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClose, onMediaUpdated }) => {
+export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
+  media,
+  onClose,
+  onMediaUpdated,
+  nextVideo,
+  prevVideo,
+  onSelectVideo,
+}) => {
   const [currentMedia, setCurrentMedia] = useState<MediaFile | null>(media);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
@@ -119,31 +145,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
 
   // Video Quality Control State (Low, High, Medium, Auto, 260p, 360p, 460p, 720p, 1080p)
   const [selectedQuality, setSelectedQuality] = useState<VideoQualityLevel | 'auto'>('auto');
-
-  // Instagram / YouTube style Smart Auto Network Speed detection
-  const [detectedSpeedQuality, setDetectedSpeedQuality] = useState<'1080p' | '720p' | '460p' | '360p'>('720p');
+  const [dataSaverEnabled, setDataSaverEnabled] = useState<boolean>(() => getSavedDataSaverEnabled());
+  const [measuredMbps, setMeasuredMbps] = useState<number | undefined>(undefined);
+  const [bufferHealthSec, setBufferHealthSec] = useState<number>(4.0);
+  const [stallCount, setStallCount] = useState<number>(0);
+  const [networkSnapshot, setNetworkSnapshot] = useState<NetworkSnapshot>(() => readBrowserNetworkSnapshot());
+  const [hlsActiveQuality, setHlsActiveQuality] = useState<string | null>(null);
+  const [hlsModeActive, setHlsModeActive] = useState<boolean>(false);
+  const [hlsFallbackMp4, setHlsFallbackMp4] = useState<boolean>(false);
+  const [hasPlaybackStarted, setHasPlaybackStarted] = useState<boolean>(false);
+  const [prebufferStatus, setPrebufferStatus] = useState<string | null>(null);
+  const autoMutedByPolicyRef = useRef<boolean>(false);
+  const prevMp4TrackRef = useRef<{ mediaId: string; url: string }>({ mediaId: '', url: '' });
 
   useEffect(() => {
-    if (selectedQuality === 'auto') {
-      const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
-      if (conn) {
-        const downlink = conn.downlink || 10; // Mbps
-        const effectiveType = conn.effectiveType || '4g';
-        
-        if (effectiveType === '4g' && downlink > 3) {
-          setDetectedSpeedQuality('1080p'); // Fast net -> HD High (uses more MB for top quality)
-        } else if (effectiveType === '4g' || downlink >= 2) {
-          setDetectedSpeedQuality('720p'); // Good net -> 720p HD
-        } else if (effectiveType === '3g' || (downlink >= 1 && downlink < 2)) {
-          setDetectedSpeedQuality('460p'); // Medium net
-        } else {
-          setDetectedSpeedQuality('360p'); // Slow net (2g/slow-3g) -> Data Saver (saves MB)
-        }
-      } else {
-        setDetectedSpeedQuality('720p');
-      }
+    const refreshNetwork = () => {
+      setNetworkSnapshot(readBrowserNetworkSnapshot(measuredMbps, bufferHealthSec, stallCount));
+    };
+    refreshNetwork();
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
+    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+    if (conn && typeof conn.addEventListener === 'function') {
+      conn.addEventListener('change', refreshNetwork);
+      return () => conn.removeEventListener('change', refreshNetwork);
     }
-  }, [selectedQuality]);
+  }, [measuredMbps, bufferHealthSec, stallCount]);
+
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [encodingProgress, setEncodingProgress] = useState<string | null>(null);
   const targetSeekTimeRef = useRef<number | null>(null);
@@ -202,17 +229,42 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const activeItem = currentMedia || media;
   const resolvedUrl = activeItem ? resolveMediaUrl(activeItem.fileUrl) : '';
   const streamUrl = activeItem ? `/api/v1/media/stream/${activeItem.id}` : '';
+  const availablePersistedQualities = activeItem
+    ? Object.keys(activeItem.qualityUrls || {}).filter((q) => q !== 'auto')
+    : [];
+  const autoTargetQuality = selectAdaptiveQuality({
+    availableQualities: availablePersistedQualities,
+    selectedQuality: 'auto',
+    dataSaverEnabled,
+    network: networkSnapshot,
+  });
 
-  // Determine stream source based on current quality selection (high, low, medium, 1080p, 720p, 460p, 360p, 260p, auto)
-  const activeVideoUrl = activeItem
+  // Explicit manual quality streams strictly the saved variant MP4; Auto prefers HLS ABR master.m3u8
+  const useHlsEngine = Boolean(
+    activeItem?.id &&
+      selectedQuality === 'auto' &&
+      !hlsFallbackMp4 &&
+      (Hls.isSupported() ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))))
+  );
+
+  const activeMp4Url = activeItem
     ? (() => {
-        let qToUse = selectedQuality;
-        if (selectedQuality === 'auto') {
-          qToUse = activeItem.qualityUrls?.[detectedSpeedQuality] ? detectedSpeedQuality : 'auto';
+        if (selectedQuality !== 'auto') {
+          return activeItem.qualityUrls?.[selectedQuality] || '';
         }
-        return activeItem.qualityUrls?.[qToUse] || `${streamUrl}?quality=${encodeURIComponent(qToUse)}`;
+        if (autoTargetQuality !== 'auto' && activeItem.qualityUrls?.[autoTargetQuality]) {
+          return activeItem.qualityUrls[autoTargetQuality];
+        }
+        if (activeItem.storedName?.startsWith('external_') && activeItem.fileUrl?.startsWith('http')) {
+          return activeItem.fileUrl;
+        }
+        return `${streamUrl}?quality=auto`;
       })()
     : '';
+
+  const activeVideoUrl = useHlsEngine ? '' : activeMp4Url;
 
   useEffect(() => {
     // Preserve user preferred quality if set
@@ -222,9 +274,225 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       showToast('info', 'Auto quality selected', `${saved} ki file is video mein nahi hai; Auto select hua hai.`);
     }
     setShowQualityMenu(false);
+    setHlsFallbackMp4(false);
+    setHlsActiveQuality(null);
+    setHasPlaybackStarted(false);
+    setPrebufferStatus(null);
+    setBufferHealthSec(4.0);
+    setStallCount(0);
+    setIsMuted(false);
+    autoMutedByPolicyRef.current = false;
+    if (videoRef.current) {
+      videoRef.current.muted = false;
+      videoRef.current.volume = volume;
+    }
     targetSeekTimeRef.current = null;
     shouldAutoPlayRef.current = Boolean(media?.id);
   }, [media?.id]);
+
+  // Keep current playback position & playing state when MP4 fallback resolution switches automatically on 4G <-> 5G
+  useEffect(() => {
+    if (!activeItem?.id || useHlsEngine) {
+      prevMp4TrackRef.current = { mediaId: activeItem?.id || '', url: '' };
+      return;
+    }
+    const prev = prevMp4TrackRef.current;
+    if (
+      prev.mediaId === activeItem.id &&
+      prev.url &&
+      activeVideoUrl &&
+      prev.url !== activeVideoUrl &&
+      videoRef.current
+    ) {
+      if (targetSeekTimeRef.current === null && videoRef.current.currentTime > 0.25) {
+        targetSeekTimeRef.current = videoRef.current.currentTime;
+        wasPlayingRef.current = !videoRef.current.paused;
+      }
+    }
+    prevMp4TrackRef.current = { mediaId: activeItem.id, url: activeVideoUrl };
+  }, [activeItem?.id, useHlsEngine, activeVideoUrl]);
+
+  // Attach/detach HLS.js Adaptive Bitrate Engine when playing in Auto Adaptive mode
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!activeItem?.id || !videoEl || !useHlsEngine) {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      setHlsModeActive(false);
+      return;
+    }
+
+    const isDirectExternalHls = Boolean(
+      activeItem.fileUrl?.startsWith('http') &&
+        activeItem.fileUrl.toLowerCase().includes('.m3u8')
+    );
+    const masterUrl = isDirectExternalHls
+      ? activeItem.fileUrl
+      : buildHlsMasterStreamUrl(activeItem.id, { dataSaverEnabled });
+    setIsLoading(true);
+    setHasError(false);
+
+    if (Hls.isSupported()) {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      let networkRecoverTries = 0;
+      const hls = new Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        maxBufferLength: 10,
+        maxMaxBufferLength: 20,
+        maxBufferSize: 20 * 1000 * 1000,
+        startLevel: -1,
+        capLevelToPlayerSize: false,
+        abrEwmaDefaultEstimate: Math.max(350_000, Math.round(networkSnapshot.downlinkMbps * 1_000_000)),
+        abrBandWidthFactor: 0.9,
+        abrBandWidthUpFactor: 0.7,
+        defaultAudioCodec: 'mp4a.40.2',
+      });
+      hlsRef.current = hls;
+      setHlsModeActive(true);
+
+      const applyLevelCap = () => {
+        if (!hls.levels || hls.levels.length === 0) return;
+        const capIdx = computeHlsAutoLevelCapIndex(hls.levels, {
+          dataSaverEnabled,
+          network: networkSnapshot,
+        });
+        hls.autoLevelCapping = capIdx;
+      };
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        applyLevelCap();
+        setIsLoading(false);
+        if (videoEl) {
+          videoEl.volume = volume;
+          videoEl.muted = isMuted;
+        }
+        if (targetSeekTimeRef.current !== null && videoEl) {
+          const seekTarget = targetSeekTimeRef.current;
+          targetSeekTimeRef.current = null;
+          videoEl.currentTime = seekTarget;
+          if (wasPlayingRef.current) {
+            videoEl.play().catch((err) => {
+              if (err?.name === 'NotAllowedError') {
+                autoMutedByPolicyRef.current = true;
+                videoEl.muted = true;
+                setIsMuted(true);
+                videoEl.play().catch(() => {});
+              }
+            });
+          }
+        } else if (shouldAutoPlayRef.current) {
+          shouldAutoPlayRef.current = false;
+          videoEl.play().catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              autoMutedByPolicyRef.current = true;
+              videoEl.muted = true;
+              setIsMuted(true);
+              videoEl.play().catch(() => {});
+            }
+          });
+        }
+      });
+
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+        const lvl = hls.levels?.[data.level];
+        if (lvl) {
+          const h = lvl.height || 0;
+          const label =
+            h >= 1000 ? '1080p' : h >= 700 ? '720p' : h >= 440 ? '460p' : h >= 340 ? '360p' : h > 0 ? '260p' : 'Auto';
+          setHlsActiveQuality(label);
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, (_, data: any) => {
+        const stats = data?.frag?.stats;
+        if (stats) {
+          const elapsedMs = Math.max(1, (stats.loading?.end || 0) - (stats.loading?.start || 0));
+          const bytes = Number(stats.total || stats.loaded || 0);
+          if (bytes > 8192 && elapsedMs > 5) {
+            const mbps = (bytes * 8) / (elapsedMs * 1000);
+            if (Number.isFinite(mbps) && mbps > 0.05) {
+              setMeasuredMbps(Number(mbps.toFixed(2)));
+            }
+          }
+        }
+      });
+
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverTries < 1) {
+            networkRecoverTries += 1;
+            hls.startLoad();
+            return;
+          }
+          hls.destroy();
+          if (hlsRef.current === hls) hlsRef.current = null;
+          setHlsModeActive(false);
+          setHlsFallbackMp4(true);
+        }
+      });
+
+      if (videoEl.src && !videoEl.src.includes('.m3u8')) {
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      }
+      hls.loadSource(masterUrl);
+      hls.attachMedia(videoEl);
+
+      return () => {
+        hls.destroy();
+        if (hlsRef.current === hls) hlsRef.current = null;
+      };
+    }
+
+    // Native HLS fallback (iOS/macOS Safari)
+    setHlsModeActive(true);
+    videoEl.src = masterUrl;
+    return () => {
+      if (videoEl.src && videoEl.src.includes('.m3u8')) {
+        videoEl.removeAttribute('src');
+      }
+    };
+  }, [activeItem?.id, useHlsEngine, dataSaverEnabled, activeItem?.hlsStatus]);
+
+  // Dynamically re-cap / adjust ABR level on live 4G <-> 5G & Buffer Health changes without interrupting playback
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls || !hls.levels || hls.levels.length === 0) return;
+    hls.autoLevelCapping = computeHlsAutoLevelCapIndex(hls.levels, {
+      dataSaverEnabled,
+      network: networkSnapshot,
+    });
+  }, [networkSnapshot.tier, networkSnapshot.downlinkMbps, networkSnapshot.bufferHealthSec, networkSnapshot.stallCount, dataSaverEnabled]);
+
+  // Pre-buffer the next video's HLS manifest + first 2s segment after current playback starts
+  useEffect(() => {
+    if (!hasPlaybackStarted || !nextVideo || !activeItem?.id || nextVideo.id === activeItem.id) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void prebufferNextVideo(nextVideo, {
+        dataSaverEnabled,
+        signal: controller.signal,
+      }).then((res) => {
+        if (res.status === 'skipped_data_saver') {
+          setPrebufferStatus('Paused (Data Saver)');
+        } else if (res.status === 'prefetched_hls' || res.status === 'prefetched_range' || res.status === 'already_cached') {
+          setPrebufferStatus(`Next Ready (${res.bytesLoaded ? Math.round(res.bytesLoaded / 1024) + ' KB' : 'Cached'})`);
+        }
+      });
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hasPlaybackStarted, nextVideo?.id, activeItem?.id, dataSaverEnabled]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !media) return;
@@ -506,6 +774,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
         .catch((err) => {
           if (err?.name === 'AbortError') return;
           if (err?.name === 'NotAllowedError') {
+            autoMutedByPolicyRef.current = true;
             videoEl.muted = true;
             setIsMuted(true);
             videoEl
@@ -524,9 +793,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     if (videoRef.current) {
       shouldAutoPlayRef.current = false;
       if (!videoRef.current.paused) {
+        if (autoMutedByPolicyRef.current && videoRef.current.muted) {
+          autoMutedByPolicyRef.current = false;
+          videoRef.current.muted = false;
+          setIsMuted(false);
+          return;
+        }
         videoRef.current.pause();
         setIsPlaying(false);
       } else {
+        if (autoMutedByPolicyRef.current) {
+          autoMutedByPolicyRef.current = false;
+          videoRef.current.muted = false;
+          setIsMuted(false);
+        }
         const playPromise = videoRef.current.play();
         if (playPromise !== undefined) {
           playPromise
@@ -553,7 +833,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
   const toggleMute = () => {
     if (videoRef.current) {
       const nextMute = !isMuted;
+      autoMutedByPolicyRef.current = false;
       videoRef.current.muted = nextMute;
+      if (!nextMute && videoRef.current.volume === 0) {
+        videoRef.current.volume = 1;
+        setVolume(1);
+      }
       setIsMuted(nextMute);
     }
   };
@@ -617,6 +902,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
     }
   };
 
+  const handleToggleDataSaver = () => {
+    const next = !dataSaverEnabled;
+    setDataSaverEnabled(next);
+    setSavedDataSaverEnabled(next);
+    if (next && selectedQuality !== 'auto') {
+      setSelectedQuality('auto');
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('masti_preferred_video_quality', 'auto');
+      }
+    }
+    showToast(
+      'info',
+      next ? 'Data Saver ON' : 'Data Saver OFF',
+      next
+        ? 'Playback capped to 260p/360p & next-video pre-buffering paused to save MB.'
+        : 'Adaptive HLS streaming unlocked up to 1080p Full HD with smart pre-buffering.'
+    );
+  };
+
   const handleQualityChange = (newQuality: VideoQualityLevel | 'auto') => {
     if (newQuality !== 'auto' && !activeItem?.qualityUrls?.[newQuality]) {
       showToast('info', 'Yeh quality abhi tayyar nahi', `${newQuality} ki alag video file abhi nahi bani, isliye video ki chalti quality nahi badli. Owner ya admin “Asli qualities banao / retry” dabakar ise bana sakte hain.`);
@@ -627,14 +931,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       return;
     }
 
+    if (newQuality !== 'auto' && dataSaverEnabled) {
+      setDataSaverEnabled(false);
+      setSavedDataSaverEnabled(false);
+    }
+
     if (videoRef.current) {
       targetSeekTimeRef.current = videoRef.current.currentTime;
       wasPlayingRef.current = !videoRef.current.paused;
+      videoRef.current.muted = false;
+      setIsMuted(false);
+      autoMutedByPolicyRef.current = false;
     } else {
       targetSeekTimeRef.current = currentTime;
       wasPlayingRef.current = isPlaying;
+      setIsMuted(false);
+      autoMutedByPolicyRef.current = false;
     }
 
+    setHlsFallbackMp4(false);
     setSelectedQuality(newQuality);
     setShowQualityMenu(false);
     setIsLoading(true);
@@ -652,7 +967,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
       'low': '🔋 Low Quality (Data Saver 360p)',
       '360p': '🔋 360p Data Saver (Fast Load)',
       '260p': '🔋 260p Super Saver (2G/3G)',
-      'auto': '⚡ Auto Quality (Adaptive Source)'
+      'auto': '⚡ Auto Quality (HLS Adaptive ABR)'
     };
 
     showToast('info', 'Video Quality Selected', `Selected: ${qualityNames[newQuality] || newQuality}`);
@@ -799,14 +1114,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
           {/* Video Player Column */}
           <div className="lg:col-span-2 flex flex-col items-center justify-center bg-black rounded-xl overflow-hidden border border-slate-800 relative group min-h-[360px]">
             {/* Video Resolution & Quality Badge Overlay */}
-            <div className="absolute top-3 left-3 z-10 flex items-center gap-2 pointer-events-none">
+            <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
               <div className="px-2.5 py-1 rounded-lg bg-slate-950/80 backdrop-blur-md border border-purple-500/40 flex items-center gap-1.5 shadow-lg">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className={`w-2 h-2 rounded-full animate-pulse ${dataSaverEnabled ? 'bg-amber-400' : 'bg-emerald-400'}`} />
                 <span className="text-[11px] font-bold text-white tracking-wide uppercase">
                   {selectedQuality !== 'auto'
                     ? `${selectedQuality} ${selectedQuality === '1080p' ? 'Full HD' : selectedQuality === '720p' ? 'HD' : selectedQuality === '460p' ? 'Standard' : 'Saver'}`
-                    : (is4K ? '4K ULTRA HD' : qualityLabel)}
+                    : dataSaverEnabled
+                    ? `DATA SAVER • ${hlsActiveQuality || autoTargetQuality}`
+                    : `${hlsModeActive ? 'HLS AUTO' : 'AUTO'} • ${hlsActiveQuality || (autoTargetQuality !== 'auto' ? autoTargetQuality : is4K ? '4K ULTRA HD' : qualityLabel)}`}
                 </span>
+              </div>
+              <div className="px-2 py-1 rounded-lg bg-slate-950/80 backdrop-blur-md border border-slate-800 text-[10px] font-mono text-cyan-300 flex items-center gap-1">
+                <Wifi className="w-3 h-3" />
+                <span>{networkSnapshot.networkLabel} • {networkSnapshot.downlinkMbps} Mbps • Buf {bufferHealthSec.toFixed(1)}s</span>
               </div>
               {w > 0 && h > 0 && (
                 <div className="px-2 py-1 rounded-lg bg-slate-950/80 backdrop-blur-md border border-slate-800 text-[10px] font-mono text-slate-300">
@@ -819,12 +1140,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
             {creatorProfile && (
               <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
                 <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-slate-950/85 backdrop-blur-md border border-slate-700/80 shadow-lg">
-                  <img
-                    src={creatorProfile.avatarUrl}
-                    alt={creatorProfile.name}
-                    className="w-6 h-6 rounded-full border border-purple-400/60 object-cover bg-slate-800"
-                    referrerPolicy="no-referrer"
-                  />
+                  {creatorProfile.avatarUrl?.trim() ? (
+                    <img
+                      src={creatorProfile.avatarUrl.trim()}
+                      alt={creatorProfile.name}
+                      className="w-6 h-6 rounded-full border border-purple-400/60 object-cover bg-slate-800"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full border border-purple-400/60 bg-gradient-to-br from-purple-600 to-indigo-700 flex items-center justify-center text-white font-bold text-[10px]">
+                      {(creatorProfile.name || 'C').charAt(0).toUpperCase()}
+                    </div>
+                  )}
                   <div className="flex flex-col">
                     <span className="text-[11px] font-bold text-white leading-tight flex items-center gap-1">
                       {creatorProfile.name}
@@ -862,18 +1189,59 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               </div>
             )}
 
-            {/* Native Video Stream */}
+            {/* Prev / Next Reel Navigation Chevrons when Playlist Available */}
+            {prevVideo && onSelectVideo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectVideo(prevVideo);
+                }}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-slate-950/75 hover:bg-purple-600/90 text-white border border-slate-700/80 backdrop-blur-md opacity-75 group-hover:opacity-100 transition-all shadow-lg"
+                title={`Previous Video: ${prevVideo.title || prevVideo.originalName}`}
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+            {nextVideo && onSelectVideo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectVideo(nextVideo);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-slate-950/75 hover:bg-purple-600/90 text-white border border-slate-700/80 backdrop-blur-md opacity-75 group-hover:opacity-100 transition-all shadow-lg"
+                title={`Next Video (Pre-buffered): ${nextVideo.title || nextVideo.originalName}`}
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Adaptive HLS / MP4 Video Stream */}
             <video
               ref={videoRef}
-              key={activeVideoUrl}
-              src={activeVideoUrl}
+              key={activeItem?.id || 'video-stream'}
+              src={useHlsEngine ? undefined : (activeVideoUrl?.trim() || undefined)}
+              muted={isMuted}
               autoPlay
               playsInline
               preload="auto"
+              onProgress={() => {
+                if (videoRef.current) {
+                  setBufferHealthSec(computeBufferHealthSeconds(videoRef.current));
+                }
+              }}
+              onWaiting={() => {
+                setStallCount(prev => prev + 1);
+                if (videoRef.current) {
+                  setBufferHealthSec(computeBufferHealthSeconds(videoRef.current));
+                }
+              }}
               onTimeUpdate={() => {
                 if (videoRef.current) {
                   const nowSec = videoRef.current.currentTime;
                   setCurrentTime(nowSec);
+                  setBufferHealthSec(computeBufferHealthSeconds(videoRef.current));
                   const tracker = watchTrackerRef.current;
                   if (tracker.mediaId === activeItem?.id) {
                     const delta = nowSec - tracker.lastPlaybackTime;
@@ -886,6 +1254,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               }}
               onLoadedMetadata={() => {
                 if (videoRef.current) {
+                  videoRef.current.muted = isMuted;
+                  videoRef.current.volume = volume;
                   setDuration(videoRef.current.duration);
                   if (watchTrackerRef.current.mediaId === activeItem?.id && Number.isFinite(videoRef.current.duration)) {
                     watchTrackerRef.current.duration = videoRef.current.duration;
@@ -916,6 +1286,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               }}
               onCanPlay={() => {
                 setIsLoading(false);
+                setHasPlaybackStarted(true);
+                if (videoRef.current) {
+                  setBufferHealthSec(computeBufferHealthSeconds(videoRef.current));
+                }
                 if (targetSeekTimeRef.current === null && videoRef.current?.paused) {
                   attemptAutoPlay(videoRef.current);
                 }
@@ -923,6 +1297,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               onPlay={() => {
                 shouldAutoPlayRef.current = false;
                 setIsPlaying(true);
+                setHasPlaybackStarted(true);
+                if (videoRef.current) {
+                  setBufferHealthSec(computeBufferHealthSeconds(videoRef.current));
+                }
               }}
               onPause={() => setIsPlaying(false)}
               onEnded={() => {
@@ -931,12 +1309,33 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                 }
               }}
               onError={() => {
+                if (useHlsEngine) {
+                  setHlsModeActive(false);
+                  setHlsFallbackMp4(true);
+                  return;
+                }
                 setIsLoading(false);
                 setHasError(true);
               }}
               className="w-full h-full max-h-[460px] object-contain cursor-pointer"
               onClick={togglePlay}
             />
+
+            {/* Floating Unmute / Sound Prompt when muted */}
+            {isMuted && !hasError && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMute();
+                }}
+                className="absolute bottom-24 right-3 z-20 px-3 py-1.5 rounded-full bg-slate-950/90 hover:bg-purple-600 text-white border border-purple-400/50 text-xs font-bold flex items-center gap-1.5 shadow-lg backdrop-blur-md transition-all cursor-pointer"
+                title="Tap to turn sound ON"
+              >
+                <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                <span>Tap for Sound</span>
+              </button>
+            )}
 
             {/* Loading Spinner */}
             {isLoading && (
@@ -1076,8 +1475,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                     ))}
                   </div>
 
-                  {/* Direct 1-Click Quick Quality Presets: Low, High, Auto */}
+                  {/* Direct 1-Click Adaptive Presets: Data Saver, Low, High, Auto */}
                   <div className="flex items-center gap-0.5 bg-slate-900/90 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={handleToggleDataSaver}
+                      className={`px-2 py-0.5 rounded-md font-semibold transition-all flex items-center gap-1 ${
+                        dataSaverEnabled
+                          ? 'bg-emerald-600 text-white font-bold shadow-sm'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                      }`}
+                      title="Data Saver Mode ON/OFF (260p-360p cap & pause pre-buffer)"
+                    >
+                      <span>{dataSaverEnabled ? 'Saver ON' : 'Saver OFF'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleQualityChange('low')}
@@ -1088,7 +1499,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                       }`}
                       title="Low Quality (डेटा सेवर / कम डेटा खपत)"
                     >
-                      <span>🔋 Low</span>
+                      <span>Low</span>
                     </button>
                     <button
                       type="button"
@@ -1100,7 +1511,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                       }`}
                       title="High Quality (हाई क्वालिटी HD / साफ वीडियो)"
                     >
-                      <span>🚀 High</span>
+                      <span>High</span>
                     </button>
                     <button
                       type="button"
@@ -1110,7 +1521,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                           ? 'bg-indigo-600 text-white font-bold shadow-sm'
                           : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                       }`}
-                      title="Auto Adaptive Quality"
+                      title="Auto Adaptive HLS Quality"
                     >
                       <span>Auto</span>
                     </button>
@@ -1370,21 +1781,55 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               </button>
             </div>
 
-            {/* Multi-Bitrate Video Quality Controls (260p, 360p, 460p, 720p, 1080p, Auto) */}
+            {/* Multi-Bitrate Adaptive HLS & Quality Controls (260p, 360p, 460p, 720p, 1080p, Auto, Data Saver) */}
             <div className="p-3.5 rounded-xl bg-slate-950 border border-purple-900/40 space-y-2.5 shadow-md">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-[10px] uppercase font-bold text-purple-300 tracking-wider">
                   <Sliders className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Quality & Resolution (कम / ज्यादा)</span>
+                  <span>Adaptive HLS & Quality</span>
                 </div>
                 <span className="px-1.5 py-0.5 rounded bg-purple-900/40 text-purple-200 text-[10px] font-mono border border-purple-700/40 uppercase">
-                  {selectedQuality === 'auto' ? 'Auto Stream' : activeItem.qualityUrls?.[selectedQuality] ? selectedQuality : 'Original'}
+                  {selectedQuality === 'auto'
+                    ? `${hlsModeActive ? 'HLS' : 'Auto'} • ${hlsActiveQuality || autoTargetQuality}`
+                    : activeItem.qualityUrls?.[selectedQuality]
+                    ? selectedQuality
+                    : 'Auto'}
                 </span>
+              </div>
+
+              {/* Data Saver + Network Tier Row */}
+              <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/80 border border-slate-800">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                    <span>Data Saver Mode</span>
+                    <span className="text-[10px] font-mono text-cyan-400">
+                      ({networkSnapshot.tier.toUpperCase()} • {networkSnapshot.downlinkMbps} Mbps)
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {dataSaverEnabled
+                      ? '260p/360p capped • Low MB consumption'
+                      : prebufferStatus
+                      ? `Adaptive ABR • ${prebufferStatus}`
+                      : 'Auto switches 260p -> 1080p by speed'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleDataSaver}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all shrink-0 border ${
+                    dataSaverEnabled
+                      ? 'bg-emerald-600 text-white border-emerald-400'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                  }`}
+                >
+                  {dataSaverEnabled ? 'ON' : 'OFF'}
+                </button>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">
                 {[
-                  { q: 'auto', label: 'Auto', res: 'Adaptive' },
+                  { q: 'auto', label: 'Auto', res: 'Adaptive HLS' },
                   { q: '1080p', label: '1080p', res: 'Full HD' },
                   { q: '720p', label: '720p', res: 'HD' },
                   { q: '460p', label: '460p', res: '480p SD' },
@@ -1396,10 +1841,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                     type="button"
                     variant="outline"
                     onClick={() => handleQualityChange(item.q as any)}
-                    className="h-12 px-2 text-center flex flex-col items-center justify-center"
+                    className={`h-12 px-2 text-center flex flex-col items-center justify-center ${
+                      selectedQuality === item.q ? 'border-purple-500 bg-purple-950/50 text-white' : ''
+                    }`}
                   >
                     <span className="text-xs font-bold leading-tight">{item.label}</span>
-                    <span className="text-[9px] leading-tight mt-0.5">{item.q === 'auto' ? 'Original / Auto' : activeItem.qualityUrls?.[item.q] ? 'Taiyar' : 'Abhi nahi bani'}</span>
+                    <span className="text-[9px] leading-tight mt-0.5">{item.q === 'auto' ? 'HLS Auto' : activeItem.qualityUrls?.[item.q] ? 'Taiyar' : 'Abhi nahi bani'}</span>
                   </Button>
                 ))}
               </div>
@@ -1414,7 +1861,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                     });
                     setCurrentMedia(previous => previous?.id === id ? updated : previous);
                     onMediaUpdated?.(updated);
-                    showToast('success', 'Real qualities ready', 'Original resolution tak ki alag MP4 files save ho gayi hain.');
+                    showToast('success', 'Real qualities & HLS ready', 'Original resolution tak ki alag MP4 & HLS segments save ho gayi hain.');
                   } catch (error: any) {
                     showToast('error', 'Quality generation incomplete', error.message);
                     const refreshed = await api.getMediaById(id).catch(() => null);
@@ -1422,22 +1869,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
                   } finally { setEncodingProgress(null); }
                 }}>
                   <RefreshCw className={encodingProgress ? 'animate-spin' : ''} />
-                  {encodingProgress || 'Asli qualities banao / retry'}
+                  {encodingProgress || 'Asli qualities + HLS banao / retry'}
                 </Button>
               )}
 
               <div className="pt-1 flex items-center justify-between text-[11px] text-slate-400">
-                <span>Active quality stream:</span>
+                <span>HLS Master Playlist:</span>
                 <button
                   type="button"
                   onClick={() => {
-                    const qualityUrl = `${window.location.origin}/api/v1/media/stream/${activeItem.id}${selectedQuality !== 'auto' ? `?quality=${selectedQuality}` : ''}`;
-                    handleCopy(qualityUrl, `${selectedQuality} Stream URL`);
+                    const masterUrl = `${window.location.origin}/api/v1/hls/${activeItem.id}/master.m3u8${dataSaverEnabled ? '?dataSaver=1' : ''}`;
+                    handleCopy(masterUrl, 'HLS Master .m3u8 URL');
                   }}
                   className="text-purple-400 hover:text-purple-300 font-semibold flex items-center gap-1"
                 >
                   <Copy className="w-3 h-3" />
-                  <span>Copy Stream URL</span>
+                  <span>Copy HLS .m3u8</span>
                 </button>
               </div>
             </div>
@@ -1447,12 +1894,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ media, onClo
               <div className="p-4 rounded-xl bg-gradient-to-b from-slate-900 to-slate-950 border border-purple-900/40 shadow-lg space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <img
-                      src={creatorProfile.avatarUrl}
-                      alt={creatorProfile.name}
-                      className="w-12 h-12 rounded-2xl border-2 border-purple-500/50 shadow-md object-cover bg-slate-800 shrink-0"
-                      referrerPolicy="no-referrer"
-                    />
+                    {creatorProfile.avatarUrl?.trim() ? (
+                      <img
+                        src={creatorProfile.avatarUrl.trim()}
+                        alt={creatorProfile.name}
+                        className="w-12 h-12 rounded-2xl border-2 border-purple-500/50 shadow-md object-cover bg-slate-800 shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-2xl border-2 border-purple-500/50 shadow-md bg-gradient-to-br from-purple-600 to-indigo-700 shrink-0 flex items-center justify-center text-white font-bold text-base">
+                        {(creatorProfile.name || 'C').charAt(0).toUpperCase()}
+                      </div>
+                    )}
                     <div>
                       <h3 className="text-sm font-bold text-white flex items-center gap-1.5 leading-tight">
                         {creatorProfile.name}

@@ -70,15 +70,39 @@ export const WithdrawalRequests: React.FC = () => {
 
   const copyAllDetails = (r: PayoutTransaction) => {
     const isBank = r.method === 'bank_transfer' || r.method === 'bank';
-    const panLine = r.panNumber
-      ? `\nPAN Card: ${r.panNumber}${r.panHolderName ? ` (${r.panHolderName})` : ''}`
-      : '';
-    const text = isBank
-      ? `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nBank Name: ${r.bankName || 'Bank'}\nAccount Number: ${r.accountNumber || 'N/A'}\nIFSC Code: ${r.ifsc || 'N/A'}${panLine}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`
-      : `[Masti Video Payout]\nAmount: ₹${r.amount.toFixed(2)}\nBeneficiary: ${r.accountHolderName || r.userName || 'Creator'}\nUPI ID: ${r.upiId || r.accountInfo}${panLine}\nUser ID: ${r.userId}\nRef: ${r.transactionRef}`;
-    
-    navigator.clipboard.writeText(text);
-    showToast('success', 'All Details Copied', 'Saara payment aur PAN card details copy ho gaya hai.');
+    const panStatusLabel = r.panVerified || r.panVerificationStatus === 'verified'
+      ? 'VERIFIED'
+      : (r.panVerificationStatus || (r.panNumber ? 'PENDING' : 'UNVERIFIED')).toUpperCase();
+    const lines = [
+      `[Masti Video Payout Request]`,
+      `Amount: ₹${Number(r.amount || 0).toFixed(2)}`,
+      `Original Name: ${r.originalName || r.accountHolderName || r.userName || 'Creator'}`,
+      `Account Holder: ${r.accountHolderName || r.originalName || r.userName || 'Creator'}`,
+    ];
+    if (isBank || r.bankName || r.accountNumber || r.ifsc) {
+      lines.push(`Bank Name: ${r.bankName || 'N/A'}`);
+      lines.push(`Account Number: ${r.accountNumber || 'N/A'}`);
+      lines.push(`IFSC Code: ${r.ifsc || 'N/A'}`);
+    }
+    if (r.phonepeUpiId || r.upiId) {
+      if (r.phonepeUpiId) lines.push(`PhonePe UPI ID: ${r.phonepeUpiId}`);
+      if (r.upiId && r.upiId !== r.phonepeUpiId) lines.push(`UPI ID: ${r.upiId}`);
+    } else if (!isBank) {
+      lines.push(`UPI ID: ${r.accountInfo}`);
+    }
+    lines.push(`PAN Number: ${r.panNumber || 'Not Provided'}`);
+    if (r.panHolderName) lines.push(`PAN Holder Name: ${r.panHolderName}`);
+    lines.push(`PAN Verification: ${panStatusLabel}`);
+    if (r.country || r.state || r.district || r.post || r.zipCode) {
+      lines.push(`Address: ${[r.post ? `Post: ${r.post}` : '', r.district ? `District: ${r.district}` : '', r.state ? `State: ${r.state}` : '', r.country || '', r.zipCode ? `ZIP: ${r.zipCode}` : ''].filter(Boolean).join(', ')}`);
+    }
+    if (r.mobileNumber) lines.push(`Mobile Number: ${r.mobileNumber}`);
+    if (r.gmailAddress || r.userEmail) lines.push(`Gmail Address: ${r.gmailAddress || r.userEmail}`);
+    lines.push(`User ID: ${r.userId}`);
+    lines.push(`Ref / UTR: ${r.transactionRef}`);
+
+    navigator.clipboard.writeText(lines.join('\n'));
+    showToast('success', 'All Details Copied', 'Bank, PhonePe UPI, PAN Verification, Address, Mobile aur Gmail details copy ho gaya hai.');
   };
 
   const loadRequests = async () => {
@@ -175,6 +199,32 @@ export const WithdrawalRequests: React.FC = () => {
     }
   };
 
+  const handleVerifyPan = async (payoutId: string, verified: boolean) => {
+    setProcessingAction(true);
+    try {
+      const status = verified ? 'verified' : 'rejected';
+      const res = await api.verifyPayoutPan(payoutId, verified, status);
+      if (res.success && res.data) {
+        setRequests(prev => prev.map(r => r.id === payoutId ? { ...r, ...res.data } : r));
+        if (selectedReceipt && selectedReceipt.id === payoutId) {
+          setSelectedReceipt(prev => prev ? { ...prev, ...res.data } : prev);
+        }
+        api.getTransactionHistory().then(h => {
+          if (h?.success && Array.isArray(h.data)) {
+            setTransactionHistory(h.data);
+          }
+        }).catch(() => {});
+        showToast('success', verified ? 'PAN Verified' : 'PAN Rejected', res.message || 'PAN verification updated.');
+      } else {
+        showToast('error', 'Error', res.error || 'Could not update PAN verification.');
+      }
+    } catch (err: any) {
+      showToast('error', 'Error', err.message || 'Failed to update PAN status.');
+    } finally {
+      setProcessingAction(false);
+    }
+  };
+
   // Filters and search
   const filteredRequests = requests.filter(r => {
     let matchesFilter = true;
@@ -183,7 +233,7 @@ export const WithdrawalRequests: React.FC = () => {
     } else if (activeFilter === 'bank') {
       matchesFilter = r.method === 'bank_transfer' || r.method === 'bank';
     } else if (activeFilter === 'upi') {
-      matchesFilter = r.method === 'upi' || r.method === 'paytm';
+      matchesFilter = r.method === 'upi' || r.method === 'paytm' || r.method === 'phonepe';
     }
 
     const searchLower = searchQuery.toLowerCase().trim();
@@ -191,13 +241,22 @@ export const WithdrawalRequests: React.FC = () => {
 
     const matchesSearch = 
       (r.userName || '').toLowerCase().includes(searchLower) ||
+      (r.originalName || '').toLowerCase().includes(searchLower) ||
       (r.accountHolderName || '').toLowerCase().includes(searchLower) ||
       (r.bankName || '').toLowerCase().includes(searchLower) ||
       (r.accountNumber || '').toLowerCase().includes(searchLower) ||
       (r.ifsc || '').toLowerCase().includes(searchLower) ||
       (r.upiId || '').toLowerCase().includes(searchLower) ||
+      (r.phonepeUpiId || '').toLowerCase().includes(searchLower) ||
       (r.panNumber || '').toLowerCase().includes(searchLower) ||
       (r.panHolderName || '').toLowerCase().includes(searchLower) ||
+      (r.mobileNumber || '').toLowerCase().includes(searchLower) ||
+      (r.gmailAddress || '').toLowerCase().includes(searchLower) ||
+      (r.country || '').toLowerCase().includes(searchLower) ||
+      (r.state || '').toLowerCase().includes(searchLower) ||
+      (r.district || '').toLowerCase().includes(searchLower) ||
+      (r.post || '').toLowerCase().includes(searchLower) ||
+      (r.zipCode || '').toLowerCase().includes(searchLower) ||
       (r.userEmail || '').toLowerCase().includes(searchLower) ||
       (r.accountInfo || '').toLowerCase().includes(searchLower) ||
       r.id.toLowerCase().includes(searchLower) ||
@@ -221,9 +280,16 @@ export const WithdrawalRequests: React.FC = () => {
     if (!q) return true;
     return (
       (tx.userName || '').toLowerCase().includes(q) ||
+      (tx.originalName || '').toLowerCase().includes(q) ||
       (tx.accountHolderName || '').toLowerCase().includes(q) ||
       (tx.userEmail || '').toLowerCase().includes(q) ||
+      (tx.gmailAddress || '').toLowerCase().includes(q) ||
+      (tx.mobileNumber || '').toLowerCase().includes(q) ||
+      (tx.phonepeUpiId || '').toLowerCase().includes(q) ||
       (tx.panNumber || '').toLowerCase().includes(q) ||
+      (tx.district || '').toLowerCase().includes(q) ||
+      (tx.state || '').toLowerCase().includes(q) ||
+      (tx.zipCode || '').toLowerCase().includes(q) ||
       (tx.transactionRef || '').toLowerCase().includes(q) ||
       (tx.fullDateLabel || '').toLowerCase().includes(q) ||
       (tx.month || '').toLowerCase().includes(q) ||
@@ -411,7 +477,7 @@ export const WithdrawalRequests: React.FC = () => {
               const count = requests.filter(r => {
                 if (tab.id === 'all') return true;
                 if (tab.id === 'bank') return r.method === 'bank_transfer' || r.method === 'bank';
-                if (tab.id === 'upi') return r.method === 'upi' || r.method === 'paytm';
+                if (tab.id === 'upi') return r.method === 'upi' || r.method === 'paytm' || r.method === 'phonepe';
                 return r.status === tab.id;
               }).length;
               
@@ -609,8 +675,17 @@ export const WithdrawalRequests: React.FC = () => {
 
                           <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
                             <span>Approved On: <strong className="text-slate-200">{tx.fullDateLabel}</strong></span>
-                            {tx.accountHolderName && tx.accountHolderName !== group.displayName && (
-                              <span>Bank Holder: <strong className="text-slate-200">{tx.accountHolderName}</strong></span>
+                            {tx.originalName && <span>Original Naam: <strong className="text-white">{tx.originalName}</strong></span>}
+                            {tx.phonepeUpiId && <span>PhonePe UPI: <strong className="text-violet-300 font-mono">{tx.phonepeUpiId}</strong></span>}
+                            {tx.panVerificationStatus && (
+                              <span className={`font-bold uppercase ${tx.panVerified ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                PAN {tx.panVerified ? 'Verified ✓' : tx.panVerificationStatus}
+                              </span>
+                            )}
+                            {tx.mobileNumber && <span>Mobile: <strong className="text-slate-200 font-mono">{tx.mobileNumber}</strong></span>}
+                            {(tx.gmailAddress || tx.userEmail) && <span>Gmail: <strong className="text-cyan-300">{tx.gmailAddress || tx.userEmail}</strong></span>}
+                            {(tx.district || tx.state || tx.post || tx.zipCode || tx.country) && (
+                              <span>Address: <strong className="text-slate-200">{[tx.post, tx.district, tx.state, tx.country, tx.zipCode].filter(Boolean).join(', ')}</strong></span>
                             )}
                             <span>Method: <strong className="uppercase text-slate-200">{tx.method.replace('_', ' ')}</strong></span>
                             <span>UTR / Ref: <strong className="font-mono text-cyan-300 select-all">{tx.transactionRef}</strong></span>
@@ -729,13 +804,16 @@ export const WithdrawalRequests: React.FC = () => {
                         <span className="text-[10px] text-slate-400">{formatDate(r.createdAt)}</span>
                       </div>
 
-                      {/* Naam / Beneficiary */}
+                      {/* Original Naam & Holder */}
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-[11px] text-slate-400">Naam (Account Holder):</span>
-                        <span className="font-bold text-white text-right">{holderName}</span>
+                        <span className="text-[11px] text-slate-400">Original Naam / Holder:</span>
+                        <span className="font-bold text-white text-right">
+                          {r.originalName || holderName}
+                          {r.originalName && r.accountHolderName && r.originalName !== r.accountHolderName ? ` (${r.accountHolderName})` : ''}
+                        </span>
                       </div>
 
-                      {isBank ? (
+                      {(isBank || r.accountNumber || r.ifsc || r.bankName) && (
                         <>
                           {/* Bank Name */}
                           <div className="flex items-center justify-between gap-2 text-xs">
@@ -783,33 +861,46 @@ export const WithdrawalRequests: React.FC = () => {
                             </div>
                           </div>
                         </>
-                      ) : (
-                        /* UPI ID */
+                      )}
+
+                      {(r.phonepeUpiId || r.upiId || !isBank) && (
+                        /* PhonePe / UPI ID */
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="text-[11px] text-slate-400">UPI ID:</span>
+                          <span className="text-[11px] text-slate-400">
+                            {r.phonepeUpiId || r.method === 'phonepe' ? 'PhonePe UPI ID:' : 'UPI ID:'}
+                          </span>
                           <div className="flex items-center gap-1.5">
                             <span className="font-mono font-bold text-violet-300 bg-slate-950 px-2 py-0.5 rounded border border-slate-800 select-all break-all">
-                              {r.upiId || r.accountInfo}
+                              {r.phonepeUpiId || r.upiId || r.accountInfo}
                             </span>
                             <button
                               type="button"
-                              onClick={() => copyToClipboard(r.upiId || r.accountInfo, 'UPI ID')}
+                              onClick={() => copyToClipboard(r.phonepeUpiId || r.upiId || r.accountInfo, 'PhonePe / UPI ID')}
                               className="p-1 text-slate-400 hover:text-white rounded bg-slate-800 shrink-0"
-                              title="Copy UPI ID"
+                              title="Copy PhonePe / UPI ID"
                             >
-                              {copiedKey === 'UPI ID' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                              {copiedKey === 'PhonePe / UPI ID' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                             </button>
                           </div>
                         </div>
                       )}
 
-                      {/* PAN Card Detail */}
+                      {/* PAN Card Detail + Verification */}
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-[11px] text-slate-400">PAN Card:</span>
-                        <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">PAN Card & Status:</span>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
                           <span className="font-mono font-bold text-amber-300 bg-slate-950 px-2 py-0.5 rounded border border-amber-500/30 select-all">
                             {r.panNumber || 'Not Provided'}
                             {r.panHolderName ? ` (${r.panHolderName})` : ''}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                            r.panVerified || r.panVerificationStatus === 'verified'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                              : r.panVerificationStatus === 'rejected'
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                              : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          }`}>
+                            {r.panVerified || r.panVerificationStatus === 'verified' ? 'Verified ✓' : (r.panVerificationStatus || 'Pending')}
                           </span>
                           {r.panNumber && (
                             <button
@@ -823,6 +914,32 @@ export const WithdrawalRequests: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      {/* Mobile, Gmail & Full Address */}
+                      {(r.mobileNumber || r.gmailAddress || r.userEmail || r.country || r.state || r.district || r.post || r.zipCode) && (
+                        <div className="pt-1.5 border-t border-slate-800/80 space-y-1 text-[11px]">
+                          {r.mobileNumber && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-400">Mobile Number:</span>
+                              <span className="font-mono font-bold text-emerald-300 select-all">{r.mobileNumber}</span>
+                            </div>
+                          )}
+                          {(r.gmailAddress || r.userEmail) && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-400">Gmail Address:</span>
+                              <span className="font-mono text-cyan-300 select-all break-all text-right">{r.gmailAddress || r.userEmail}</span>
+                            </div>
+                          )}
+                          {(r.country || r.state || r.district || r.post || r.zipCode) && (
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-slate-400 shrink-0">KYC Address:</span>
+                              <span className="text-slate-200 text-right">
+                                {[r.post ? `Post: ${r.post}` : '', r.district ? `Dist: ${r.district}` : '', r.state, r.country, r.zipCode ? `ZIP: ${r.zipCode}` : ''].filter(Boolean).join(', ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Transaction Reference / UTR */}
                       <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
@@ -1023,20 +1140,20 @@ export const WithdrawalRequests: React.FC = () => {
                           </span>
                         </td>
 
-                        {/* Detailed Bank / UPI Breakdown */}
+                        {/* Detailed Bank / PhonePe UPI / PAN / Address KYC Breakdown */}
                         <td className="p-4">
-                          <div className="space-y-1.5 min-w-[280px] max-w-[340px] bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
-                            {/* Naam / Holder */}
+                          <div className="space-y-1.5 min-w-[300px] max-w-[380px] bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
+                            {/* Original Naam / Holder */}
                             <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="text-slate-400 font-medium">Naam:</span>
-                              <span className="font-bold text-white">{holderName}</span>
+                              <span className="text-slate-400 font-medium">Original Naam:</span>
+                              <span className="font-bold text-white text-right">{r.originalName || holderName}</span>
                             </div>
 
-                            {isBank ? (
+                            {(isBank || r.accountNumber || r.ifsc || r.bankName) && (
                               <>
                                 <div className="flex items-center justify-between gap-2 text-[11px]">
                                   <span className="text-slate-400 font-medium">Bank Name:</span>
-                                  <span className="font-semibold text-indigo-300">{bankName}</span>
+                                  <span className="font-semibold text-indigo-300 text-right">{bankName || 'Bank Account'}</span>
                                 </div>
 
                                 <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1077,18 +1194,20 @@ export const WithdrawalRequests: React.FC = () => {
                                   </div>
                                 </div>
                               </>
-                            ) : (
+                            )}
+
+                            {(r.phonepeUpiId || r.upiId || !isBank) && (
                               <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-400 font-medium">UPI ID:</span>
+                                <span className="text-slate-400 font-medium">{r.phonepeUpiId || r.method === 'phonepe' ? 'PhonePe UPI:' : 'UPI ID:'}</span>
                                 <div className="flex items-center gap-1">
                                   <span className="font-mono font-bold text-violet-300 bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800 select-all">
-                                    {r.upiId || r.accountInfo}
+                                    {r.phonepeUpiId || r.upiId || r.accountInfo}
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => copyToClipboard(r.upiId || r.accountInfo, 'UPI ID')}
+                                    onClick={() => copyToClipboard(r.phonepeUpiId || r.upiId || r.accountInfo, 'PhonePe / UPI ID')}
                                     className="p-1 text-slate-400 hover:text-white"
-                                    title="Copy UPI ID"
+                                    title="Copy PhonePe / UPI ID"
                                   >
                                     <Copy className="w-3 h-3" />
                                   </button>
@@ -1096,12 +1215,21 @@ export const WithdrawalRequests: React.FC = () => {
                               </div>
                             )}
 
-                            {/* PAN Card Detail */}
+                            {/* PAN Card Detail + Verification Badge */}
                             <div className="flex items-center justify-between gap-2 text-[11px]">
                               <span className="text-slate-400 font-medium">PAN Card:</span>
                               <div className="flex items-center gap-1">
                                 <span className="font-mono font-bold text-amber-300 bg-slate-950 px-1.5 py-0.5 rounded border border-amber-500/30 select-all">
                                   {r.panNumber || 'Not Provided'}
+                                </span>
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                  r.panVerified || r.panVerificationStatus === 'verified'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    : r.panVerificationStatus === 'rejected'
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                }`}>
+                                  {r.panVerified || r.panVerificationStatus === 'verified' ? 'Verified' : (r.panVerificationStatus || 'Pending')}
                                 </span>
                                 {r.panNumber && (
                                   <button
@@ -1115,6 +1243,36 @@ export const WithdrawalRequests: React.FC = () => {
                                 )}
                               </div>
                             </div>
+
+                            {r.panHolderName && (
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400 font-medium">PAN Name:</span>
+                                <span className="font-semibold text-amber-200">{r.panHolderName}</span>
+                              </div>
+                            )}
+
+                            {r.mobileNumber && (
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400 font-medium">Mobile:</span>
+                                <span className="font-mono font-bold text-emerald-300 select-all">{r.mobileNumber}</span>
+                              </div>
+                            )}
+
+                            {(r.gmailAddress || r.userEmail) && (
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400 font-medium">Gmail:</span>
+                                <span className="font-mono text-cyan-300 truncate max-w-[200px] select-all">{r.gmailAddress || r.userEmail}</span>
+                              </div>
+                            )}
+
+                            {(r.country || r.state || r.district || r.post || r.zipCode) && (
+                              <div className="flex items-start justify-between gap-2 text-[10px]">
+                                <span className="text-slate-400 font-medium shrink-0">Address:</span>
+                                <span className="text-slate-300 text-right">
+                                  {[r.post, r.district, r.state, r.country, r.zipCode].filter(Boolean).join(', ')}
+                                </span>
+                              </div>
+                            )}
 
                             <div className="pt-1 border-t border-slate-800 flex justify-end">
                               <button
@@ -1249,8 +1407,8 @@ export const WithdrawalRequests: React.FC = () => {
                 <span className="font-black text-emerald-400 text-base">₹{approvingItem.amount.toFixed(2)}</span>
               </div>
               <div className="flex items-center justify-between text-slate-300">
-                <span>Account Holder (Naam):</span>
-                <span className="font-bold text-white">{approvingItem.accountHolderName || approvingItem.userName}</span>
+                <span>Original Naam / Holder:</span>
+                <span className="font-bold text-white">{approvingItem.originalName || approvingItem.accountHolderName || approvingItem.userName}</span>
               </div>
               <div className="flex items-center justify-between text-slate-300">
                 <span>User ID:</span>
@@ -1261,7 +1419,7 @@ export const WithdrawalRequests: React.FC = () => {
                 <span className="font-semibold text-white capitalize">{approvingItem.method.replace('_', ' ')}</span>
               </div>
 
-              {(approvingItem.method === 'bank_transfer' || approvingItem.method === 'bank') ? (
+              {((approvingItem.method === 'bank_transfer' || approvingItem.method === 'bank') || approvingItem.accountNumber || approvingItem.ifsc) && (
                 <>
                   <div className="flex items-center justify-between text-slate-300">
                     <span>Bank Name:</span>
@@ -1280,21 +1438,43 @@ export const WithdrawalRequests: React.FC = () => {
                     </span>
                   </div>
                 </>
-              ) : (
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span>UPI ID:</span>
-                    <span className="font-mono font-bold text-violet-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 select-all">
-                      {approvingItem.upiId || approvingItem.accountInfo}
-                    </span>
-                  </div>
+              )}
+              {(approvingItem.phonepeUpiId || approvingItem.upiId || !(approvingItem.method === 'bank_transfer' || approvingItem.method === 'bank')) && (
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>{approvingItem.phonepeUpiId || approvingItem.method === 'phonepe' ? 'PhonePe UPI ID:' : 'UPI ID:'}</span>
+                  <span className="font-mono font-bold text-violet-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800 select-all">
+                    {approvingItem.phonepeUpiId || approvingItem.upiId || approvingItem.accountInfo}
+                  </span>
+                </div>
               )}
               <div className="flex items-center justify-between text-slate-300 pt-1 border-t border-slate-800/80">
-                <span>PAN Card Detail:</span>
+                <span>PAN Card Detail & Status:</span>
                 <span className="font-mono font-bold text-amber-300 bg-slate-900 px-2 py-0.5 rounded border border-amber-500/30 select-all">
                   {approvingItem.panNumber || 'Not Provided'}
                   {approvingItem.panHolderName ? ` (${approvingItem.panHolderName})` : ''}
+                  {` • ${approvingItem.panVerified ? 'VERIFIED' : (approvingItem.panVerificationStatus || 'PENDING').toUpperCase()}`}
                 </span>
               </div>
+              {approvingItem.mobileNumber && (
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>Mobile Number:</span>
+                  <span className="font-mono text-emerald-300">{approvingItem.mobileNumber}</span>
+                </div>
+              )}
+              {(approvingItem.gmailAddress || approvingItem.userEmail) && (
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>Gmail Address:</span>
+                  <span className="font-mono text-cyan-300">{approvingItem.gmailAddress || approvingItem.userEmail}</span>
+                </div>
+              )}
+              {(approvingItem.country || approvingItem.state || approvingItem.district || approvingItem.post || approvingItem.zipCode) && (
+                <div className="flex items-start justify-between gap-2 text-slate-300">
+                  <span className="shrink-0">KYC Address:</span>
+                  <span className="text-right text-slate-200">
+                    {[approvingItem.post, approvingItem.district, approvingItem.state, approvingItem.country, approvingItem.zipCode].filter(Boolean).join(', ')}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -1399,26 +1579,36 @@ export const WithdrawalRequests: React.FC = () => {
                 <span className="text-xl font-black text-emerald-400 font-mono">₹{selectedReceipt.amount.toFixed(2)}</span>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs max-h-[55vh] overflow-y-auto">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Creator / Beneficiary Name:</span>
+                  <span className="text-slate-400">Original Naam:</span>
+                  <span className="font-bold text-white">{selectedReceipt.originalName || selectedReceipt.accountHolderName || selectedReceipt.userName}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Account Holder Name:</span>
                   <span className="font-bold text-white">{selectedReceipt.accountHolderName || selectedReceipt.userName}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">User ID:</span>
                   <span className="font-mono text-violet-300">{selectedReceipt.userId}</span>
                 </div>
-                {selectedReceipt.userEmail && (
+                {(selectedReceipt.gmailAddress || selectedReceipt.userEmail) && (
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Email:</span>
-                    <span className="text-slate-300">{selectedReceipt.userEmail}</span>
+                    <span className="text-slate-400">Gmail Address:</span>
+                    <span className="font-mono text-cyan-300 select-all">{selectedReceipt.gmailAddress || selectedReceipt.userEmail}</span>
+                  </div>
+                )}
+                {selectedReceipt.mobileNumber && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Mobile Number:</span>
+                    <span className="font-mono font-bold text-emerald-300 select-all">{selectedReceipt.mobileNumber}</span>
                   </div>
                 )}
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Payment Method:</span>
                   <span className="font-semibold text-white capitalize">{selectedReceipt.method.replace('_', ' ')}</span>
                 </div>
-                {(selectedReceipt.method === 'bank_transfer' || selectedReceipt.method === 'bank') ? (
+                {((selectedReceipt.method === 'bank_transfer' || selectedReceipt.method === 'bank') || selectedReceipt.accountNumber || selectedReceipt.ifsc) && (
                   <>
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400">Bank Name (Bank Ka Naam):</span>
@@ -1433,20 +1623,76 @@ export const WithdrawalRequests: React.FC = () => {
                       <span className="font-mono font-bold text-amber-300 select-all">{selectedReceipt.ifsc || 'N/A'}</span>
                     </div>
                   </>
-                ) : (
+                )}
+                {(selectedReceipt.phonepeUpiId || selectedReceipt.upiId || !(selectedReceipt.method === 'bank_transfer' || selectedReceipt.method === 'bank')) && (
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">UPI ID:</span>
-                    <span className="font-mono font-bold text-violet-300 select-all">{selectedReceipt.upiId || selectedReceipt.accountInfo}</span>
+                    <span className="text-slate-400">{selectedReceipt.phonepeUpiId ? 'PhonePe UPI ID:' : 'UPI ID:'}</span>
+                    <span className="font-mono font-bold text-violet-300 select-all">{selectedReceipt.phonepeUpiId || selectedReceipt.upiId || selectedReceipt.accountInfo}</span>
                   </div>
                 )}
-                <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                  <span className="text-slate-400">PAN Card Number:</span>
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-800/80">
+                  <span className="text-slate-400">Permanent Account Number (PAN):</span>
                   <span className="font-mono font-bold text-amber-300 select-all">
                     {selectedReceipt.panNumber || 'Not Provided'}
-                    {selectedReceipt.panHolderName ? ` (${selectedReceipt.panHolderName})` : ''}
                   </span>
                 </div>
+                {selectedReceipt.panHolderName && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">PAN Card Name:</span>
+                    <span className="font-bold text-amber-200">{selectedReceipt.panHolderName}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
+                  <span className="text-slate-400">PAN Card Verification:</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${
+                      selectedReceipt.panVerified || selectedReceipt.panVerificationStatus === 'verified'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : selectedReceipt.panVerificationStatus === 'rejected'
+                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                    }`}>
+                      {selectedReceipt.panVerified || selectedReceipt.panVerificationStatus === 'verified'
+                        ? 'Verified ✓'
+                        : (selectedReceipt.panVerificationStatus || 'Pending')}
+                    </span>
+                    {isAdmin && selectedReceipt.panNumber && !(selectedReceipt.panVerified || selectedReceipt.panVerificationStatus === 'verified') && (
+                      <button
+                        type="button"
+                        disabled={processingAction}
+                        onClick={() => handleVerifyPan(selectedReceipt.id, true)}
+                        className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-extrabold text-[10px] cursor-pointer"
+                      >
+                        Verify PAN ✓
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {(selectedReceipt.country || selectedReceipt.state || selectedReceipt.district || selectedReceipt.post || selectedReceipt.zipCode) && (
+                  <div className="pt-1.5 border-t border-slate-800/80 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Country:</span>
+                      <span className="text-slate-200">{selectedReceipt.country || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">State:</span>
+                      <span className="text-slate-200">{selectedReceipt.state || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">District:</span>
+                      <span className="text-slate-200">{selectedReceipt.district || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Post:</span>
+                      <span className="text-slate-200">{selectedReceipt.post || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">ZIP Code:</span>
+                      <span className="font-mono text-slate-200">{selectedReceipt.zipCode || '—'}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-800/80">
                   <span className="text-slate-400">Transaction Ref / UTR:</span>
                   <span className="font-mono text-slate-300 select-all">{selectedReceipt.transactionRef}</span>
                 </div>
