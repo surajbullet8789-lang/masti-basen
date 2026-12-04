@@ -121,6 +121,32 @@ export interface MediaFile {
   qualitySizes?: Record<string, number>;
   availableQualities?: string[];
   qualityStatus?: 'pending' | 'ready' | 'failed';
+  hlsUrl?: string;
+  hlsMasterUrl?: string;
+  dataSaverUrl?: string;
+  hlsFiles?: Record<string, {
+    playlist: string;
+    segments: string[];
+    initSegment?: string;
+    bandwidth?: number;
+    duration?: number;
+    totalSize?: number;
+    format?: 'mpegts' | 'cmaf';
+  }>;
+  hlsStatus?: 'pending' | 'ready' | 'failed';
+  adaptiveConfig?: {
+    hlsMasterUrl: string;
+    dataSaverMasterUrl: string;
+    dataSaverStreamUrl?: string;
+    originalUrl: string;
+    targetSegmentDuration: number;
+    preloadNextBytes: number;
+    tiers: {
+      slow: { maxMbps: number; qualities: string[] };
+      normal: { minMbps: number; maxMbps: number; qualities: string[] };
+      fast: { minMbps: number; qualities: string[] };
+    };
+  };
   sourceShortSide?: number;
   createdAt: string;
   updatedAt: string;
@@ -241,21 +267,58 @@ export interface SupportTicket {
   updatedAt: string;
 }
 
+export type PayoutMethod = 'upi' | 'bank_transfer' | 'bank' | 'paytm' | 'phonepe';
+
+export type PanVerificationStatus = 'verified' | 'pending' | 'unverified' | 'rejected';
+
+export interface PayoutBankKycDetails {
+  originalName?: string;
+  accountHolderName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifsc?: string;
+  upiId?: string;
+  phonepeUpiId?: string;
+  panNumber?: string;
+  panHolderName?: string;
+  panVerified?: boolean;
+  panVerificationStatus?: PanVerificationStatus;
+  country?: string;
+  state?: string;
+  post?: string;
+  zipCode?: string;
+  district?: string;
+  mobileNumber?: string;
+  gmailAddress?: string;
+  updatedAt?: string;
+}
+
 export interface PayoutTransaction {
   id: string;
   userId: string;
   amount: number;
   currency: string;
   status: 'completed' | 'processing' | 'pending' | 'rejected';
-  method: 'upi' | 'bank_transfer' | 'bank' | 'paytm';
+  method: PayoutMethod;
   accountInfo: string;
+  originalName?: string;
   accountHolderName?: string;
   bankName?: string;
   accountNumber?: string;
   ifsc?: string;
   upiId?: string;
+  phonepeUpiId?: string;
   panNumber?: string;
   panHolderName?: string;
+  panVerified?: boolean;
+  panVerificationStatus?: PanVerificationStatus;
+  country?: string;
+  state?: string;
+  post?: string;
+  zipCode?: string;
+  district?: string;
+  mobileNumber?: string;
+  gmailAddress?: string;
   transactionRef: string;
   createdAt: string;
   updatedAt?: string;
@@ -274,17 +337,28 @@ export interface TransactionHistoryEntry {
   userName: string;
   userEmail?: string;
   avatarUrl?: string;
+  originalName?: string;
   accountHolderName: string;
   amount: number;
   currency: string;
-  method: 'upi' | 'bank_transfer' | 'bank' | 'paytm';
+  method: PayoutMethod;
   accountInfo: string;
   bankName?: string;
   accountNumber?: string;
   ifsc?: string;
   upiId?: string;
+  phonepeUpiId?: string;
   panNumber?: string;
   panHolderName?: string;
+  panVerified?: boolean;
+  panVerificationStatus?: PanVerificationStatus;
+  country?: string;
+  state?: string;
+  post?: string;
+  zipCode?: string;
+  district?: string;
+  mobileNumber?: string;
+  gmailAddress?: string;
   transactionRef: string;
   requestedAt: string;
   approvedAt: string;
@@ -315,15 +389,9 @@ export interface MonetizationData {
   totalViews: number;
   monetizedViews: number;
   currency: 'INR' | 'USD';
-  bankDetails?: {
-    upiId?: string;
-    accountNumber?: string;
-    ifsc?: string;
-    accountHolderName?: string;
-    bankName?: string;
-    panNumber?: string;
-    panHolderName?: string;
-  };
+  payoutSetupCompleted?: boolean;
+  payoutSetupUpdatedAt?: string;
+  bankDetails?: PayoutBankKycDetails;
   payouts: PayoutTransaction[];
 }
 
@@ -402,6 +470,19 @@ export interface VideoFeedItem {
   duetEnabled?: boolean;
   qualities?: VideoQualityOption[];
   qualityUrls?: Record<string, string>;
+  availableQualities?: string[];
+  qualitySizes?: Record<string, number>;
+  hlsUrl?: string;
+  hlsMasterUrl?: string;
+  dataSaverUrl?: string;
+  adaptiveConfig?: MediaFile['adaptiveConfig'];
+  preloadHints?: {
+    nextVideoId?: string;
+    nextHlsMasterUrl?: string;
+    nextDataSaverUrl?: string;
+    nextThumbnailUrl?: string;
+    recommendedPreloadBytes?: number;
+  };
   profile: {
     id: string;
     firebaseUid?: string;
