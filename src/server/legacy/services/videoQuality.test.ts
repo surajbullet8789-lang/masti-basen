@@ -7,8 +7,9 @@ import {
   rewriteVariantPlaylistUrls,
   isSafeHlsSegmentFilename,
   buildAdaptiveStreamMeta,
+  parseByteRange,
+  normalizeStorageKey,
 } from './videoQuality';
-import { parseByteRange, normalizeStorageKey } from '../handler';
 
 it('advertises only saved separate quality files', () => {
   const result = buildQualityOptions('video', '', 1920, 1080, {

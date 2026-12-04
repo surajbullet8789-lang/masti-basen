@@ -621,3 +621,61 @@ export async function saveHlsVariantAssets(
     },
   };
 }
+
+export function parseByteRange(
+  rangeHeader: string | null | undefined,
+  totalSize: number
+): { status: 200 | 206 | 416; start: number; end: number } {
+  if (!Number.isSafeInteger(totalSize) || totalSize < 0) {
+    return { status: 416, start: 0, end: 0 };
+  }
+  if (!rangeHeader) {
+    return { status: 200, start: 0, end: Math.max(0, totalSize - 1) };
+  }
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  if (!match || totalSize === 0 || (!match[1] && !match[2])) {
+    return { status: 416, start: 0, end: 0 };
+  }
+
+  let start: number;
+  let end: number;
+  if (!match[1]) {
+    const suffixLength = Number(match[2]);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { status: 416, start: 0, end: 0 };
+    }
+    start = Math.max(0, totalSize - suffixLength);
+    end = totalSize - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : totalSize - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= totalSize || end < start) {
+      return { status: 416, start: 0, end: 0 };
+    }
+    end = Math.min(end, totalSize - 1);
+  }
+
+  return { status: 206, start, end };
+}
+
+export function normalizeStorageKey(value: string): string | null {
+  if (!value || value.includes('\0')) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value.trim());
+  } catch {
+    return null;
+  }
+
+  const slashed = decoded.replace(/\\/g, '/');
+  if (!slashed || slashed.startsWith('/') || /^[a-zA-Z]:/.test(slashed)) return null;
+  if (slashed.split('/').some(segment => segment === '..')) return null;
+
+  const normalized = path.posix.normalize(slashed);
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) {
+    return null;
+  }
+  return normalized;
+}
