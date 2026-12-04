@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { getApiBaseUrl, apiUrl } from './apiUrl';
+import { getApiBaseUrl, apiUrl, fetchWithOriginFallback } from './apiUrl';
 import { api } from '../services/api';
 
 describe('apiUrl & safe JSON response handling', () => {
@@ -15,6 +15,26 @@ describe('apiUrl & safe JSON response handling', () => {
     expect(getApiBaseUrl()).toBe('');
     expect(localStorage.getItem('mb_custom_server_url')).toBeNull();
     expect(apiUrl('/api/v1/media?limit=100')).toBe('/api/v1/media?limit=100');
+  });
+
+  it('falls back to same-origin path and clears unreachable custom server URL on network failure', async () => {
+    localStorage.setItem('mb_custom_server_url', 'https://unreachable.example.com');
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, user: { id: 'usr_1' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchWithOriginFallback('/api/auth/me');
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'https://unreachable.example.com/api/auth/me', undefined);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/auth/me', undefined);
+    expect(localStorage.getItem('mb_custom_server_url')).toBeNull();
   });
 
   it('returns safe structured error instead of throwing SyntaxError when /api/v1/media returns HTML', async () => {

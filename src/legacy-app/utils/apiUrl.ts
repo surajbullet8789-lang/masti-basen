@@ -69,6 +69,26 @@ export const apiUrl = (path: string): string => {
   return base ? `${base}${cleanPath}` : cleanPath;
 };
 
+export const fetchWithOriginFallback = async (
+  path: string,
+  init?: RequestInit
+): Promise<Response> => {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const target = apiUrl(cleanPath);
+  try {
+    return await fetch(target, init);
+  } catch (err) {
+    if (target !== cleanPath) {
+      const fallbackRes = await fetch(cleanPath, init);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('mb_custom_server_url');
+      }
+      return fallbackRes;
+    }
+    throw err;
+  }
+};
+
 export const testServerConnection = async (testUrl?: string): Promise<{
   success: boolean;
   latencyMs?: number;
