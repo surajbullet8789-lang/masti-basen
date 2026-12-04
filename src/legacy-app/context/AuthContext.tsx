@@ -12,7 +12,7 @@ import {
   User as FirebaseUser
 } from 'firebase/auth';
 import { User } from '../types.js';
-import { apiUrl } from '../utils/apiUrl.js';
+import { apiUrl, fetchWithOriginFallback } from '../utils/apiUrl.js';
 import { auth, googleProvider, firebasePersistenceReady } from '../../lib/firebase';
 
 export interface AuthActionResult {
@@ -136,7 +136,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         return Boolean(result.success);
       } catch (err) {
-        console.error('Error restoring Firebase session:', err);
+        console.warn('Deferred Firebase session restore:', (err as any)?.message || err);
         return false;
       } finally {
         restorePromiseRef.current = null;
@@ -159,10 +159,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const fetchCurrentUserStatus = async (authToken: string): Promise<'ok' | 'unauthorized' | 'error'> => {
+  const fetchCurrentUserStatus = async (
+    authToken: string,
+    options: { silent?: boolean } = {}
+  ): Promise<'ok' | 'unauthorized' | 'error'> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return 'error';
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 10000)
+        : null;
+
     try {
       const savedApiKey = typeof window !== 'undefined' ? localStorage.getItem('mb_api_key') : null;
-      const res = await fetch(apiUrl('/api/auth/me'), {
+      const res = await fetchWithOriginFallback('/api/auth/me', {
+        signal: controller?.signal,
         headers: {
           Authorization: `Bearer ${authToken}`,
           ...(savedApiKey ? { 'x-api-key': savedApiKey } : {})
@@ -178,8 +191,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.status === 401 || res.status === 403) {
         return 'unauthorized';
       }
-    } catch (err) {
-      console.error('Error validating session:', err);
+    } catch (err: any) {
+      if (!options.silent && err?.name !== 'AbortError') {
+        console.warn('Session validation paused due to network state:', err?.message || err);
+      }
+    } finally {
+      if (timeoutId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timeoutId);
+      }
     }
     return 'error';
   };
@@ -212,12 +231,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : null;
       if (storedToken) {
         setToken(storedToken);
-        let status = await fetchCurrentUserStatus(storedToken);
+        let status = await fetchCurrentUserStatus(storedToken, { silent: true });
 
         // Retry once on transient network/5xx server restart error before deciding
         if (status === 'error' && active) {
-          await new Promise(resolve => setTimeout(resolve, 800));
-          status = await fetchCurrentUserStatus(storedToken);
+          await new Promise(resolve => setTimeout(resolve, 900));
+          if (active) {
+            status = await fetchCurrentUserStatus(storedToken, { silent: true });
+          }
         }
 
         if (status === 'unauthorized' && active) {
@@ -263,6 +284,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const refreshLiveSessionUser = () => {
       if (!active || explicitLogoutRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const activeToken = typeof window !== 'undefined'
         ? (localStorage.getItem('mb_token') || localStorage.getItem('mb_api_key'))
         : null;
@@ -270,7 +292,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const now = Date.now();
       if (now - lastSilentRefreshAt < 4000) return;
       lastSilentRefreshAt = now;
-      fetchCurrentUserStatus(activeToken).catch(() => {});
+      fetchCurrentUserStatus(activeToken, { silent: true }).catch(() => {});
     };
 
     const handleWindowFocus = () => refreshLiveSessionUser();
