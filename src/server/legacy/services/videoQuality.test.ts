@@ -1,8 +1,20 @@
 import { it, expect } from 'vitest';
-import { buildQualityOptions, normalizeQuality, verifyAndSaveQualityMp4 } from './videoQuality';
+import {
+  buildQualityOptions,
+  normalizeQuality,
+  verifyAndSaveQualityMp4,
+  buildMasterM3u8,
+  rewriteVariantPlaylistUrls,
+  isSafeHlsSegmentFilename,
+  buildAdaptiveStreamMeta,
+} from './videoQuality';
+import { parseByteRange, normalizeStorageKey } from '../handler';
 
 it('advertises only saved separate quality files', () => {
-  const result = buildQualityOptions('video', '', 1920, 1080, { '260p': 'qualities/test_260p.mp4', '720p': 'qualities/test_720p.mp4' });
+  const result = buildQualityOptions('video', '', 1920, 1080, {
+    '260p': 'qualities/test_260p.mp4',
+    '720p': 'qualities/test_720p.mp4',
+  });
   expect(result.qualities.map(q => q.quality)).toEqual(['auto', '720p', '260p']);
   expect(result.qualityUrls['1080p']).toBeUndefined();
   expect(result.qualityUrls['360p']).toBeUndefined();
@@ -24,4 +36,136 @@ it('rejects invalid quality or missing MP4 file before saving', async () => {
 
   const missing = await verifyAndSaveQualityMp4({ id: 'v1' }, '360p', undefined, noopSave);
   expect(missing).toEqual({ ok: false, status: 400, error: 'Quality file missing' });
+});
+
+it('builds HLS master.m3u8 from persisted qualities and enforces dataSaver & maxQuality caps', () => {
+  const sampleItem: any = {
+    id: 'vid_100',
+    storedName: 'vid_100.mp4',
+    width: 1080,
+    height: 1920,
+    fileSize: 5_000_000,
+    duration: 15,
+    qualityFiles: {
+      '260p': 'qualities/vid_100_260p.mp4',
+      '360p': 'qualities/vid_100_360p.mp4',
+      '460p': 'qualities/vid_100_460p.mp4',
+      '720p': 'qualities/vid_100_720p.mp4',
+      '1080p': 'qualities/vid_100_1080p.mp4',
+    },
+  };
+
+  const fullManifest = buildMasterM3u8({
+    item: sampleItem,
+    baseUrl: 'https://masti.example',
+  });
+  expect(fullManifest).toContain('#EXTM3U');
+  expect(fullManifest).toContain('https://masti.example/api/v1/hls/vid_100/1080p/index.m3u8');
+  expect(fullManifest).toContain('https://masti.example/api/v1/hls/vid_100/260p/index.m3u8');
+  // Portrait resolution should be preserved (e.g. 1080x1920, not 1920x1080)
+  expect(fullManifest).toContain('RESOLUTION=1080x1920');
+
+  const saverManifest = buildMasterM3u8({
+    item: sampleItem,
+    baseUrl: 'https://masti.example',
+    dataSaver: true,
+  });
+  expect(saverManifest).toContain('/260p/index.m3u8');
+  expect(saverManifest).toContain('/360p/index.m3u8');
+  expect(saverManifest).not.toContain('/720p/index.m3u8');
+  expect(saverManifest).not.toContain('/1080p/index.m3u8');
+
+  const max720Manifest = buildMasterM3u8({
+    item: sampleItem,
+    baseUrl: 'https://masti.example',
+    maxQuality: '720p',
+  });
+  expect(max720Manifest).toContain('/720p/index.m3u8');
+  expect(max720Manifest).not.toContain('/1080p/index.m3u8');
+
+  // 4G Network -> capped to 360p-460p (480p max)
+  const fourGManifest = buildMasterM3u8({
+    item: sampleItem,
+    baseUrl: 'https://masti.example',
+    networkType: '4g',
+    downlinkMbps: 5.0,
+  });
+  expect(fourGManifest).toContain('/460p/index.m3u8');
+  expect(fourGManifest).toContain('/360p/index.m3u8');
+  expect(fourGManifest).not.toContain('/720p/index.m3u8');
+  expect(fourGManifest).not.toContain('/1080p/index.m3u8');
+
+  // Weak 5G (slow throughput / poor buffer) -> caps at 720p instead of forcing 1080p
+  const weak5gManifest = buildMasterM3u8({
+    item: sampleItem,
+    baseUrl: 'https://masti.example',
+    networkType: '5g',
+    downlinkMbps: 6.0,
+    bufferHealthSec: 1.5,
+  });
+  expect(weak5gManifest).toContain('/720p/index.m3u8');
+  expect(weak5gManifest).not.toContain('/1080p/index.m3u8');
+});
+
+it('falls back cleanly to original HD HLS playlist when variants are pending', () => {
+  const pendingItem: any = {
+    id: 'vid_orig',
+    storedName: 'vid_orig.mp4',
+    width: 1080,
+    height: 1920,
+    fileSize: 4_000_000,
+    duration: 10,
+    qualityFiles: {},
+  };
+
+  const manifest = buildMasterM3u8({ item: pendingItem, baseUrl: 'https://masti.example' });
+  expect(manifest).toContain('NAME="original"');
+  expect(manifest).toContain('https://masti.example/api/v1/hls/vid_orig/original/index.m3u8');
+});
+
+it('rewrites variant HLS segment & EXT-X-MAP URIs safely and rejects traversal filenames', () => {
+  const rawPlaylist = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:7',
+    '#EXT-X-TARGETDURATION:2',
+    '#EXT-X-MAP:URI="init.mp4"',
+    '#EXTINF:2.000,',
+    'seg_0000.ts',
+    '#EXTINF:2.000,',
+    'seg_0001.m4s',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+
+  const rewritten = rewriteVariantPlaylistUrls(rawPlaylist, 'https://cdn.masti/api/v1/hls/v1/720p/segment/');
+  expect(rewritten).toContain('#EXT-X-MAP:URI="https://cdn.masti/api/v1/hls/v1/720p/segment/init.mp4"');
+  expect(rewritten).toContain('https://cdn.masti/api/v1/hls/v1/720p/segment/seg_0000.ts');
+  expect(rewritten).toContain('https://cdn.masti/api/v1/hls/v1/720p/segment/seg_0001.m4s');
+
+  expect(isSafeHlsSegmentFilename('seg_0001.ts')).toBe(true);
+  expect(isSafeHlsSegmentFilename('init.mp4')).toBe(true);
+  expect(isSafeHlsSegmentFilename('../secret.ts')).toBe(false);
+  expect(isSafeHlsSegmentFilename('folder/seg.ts')).toBe(false);
+  expect(isSafeHlsSegmentFilename('shell.sh')).toBe(false);
+});
+
+it('builds adaptive stream metadata and validates byte-range & storage key helpers', () => {
+  const meta = buildAdaptiveStreamMeta(
+    {
+      id: 'v99',
+      fileUrl: '/api/v1/media/stream/v99',
+      qualityFiles: { '360p': 'q/360.mp4', '720p': 'q/720.mp4' },
+    },
+    'https://masti.example'
+  );
+  expect(meta.hlsMasterUrl).toBe('https://masti.example/api/v1/hls/v99/master.m3u8');
+  expect(meta.dataSaverUrl).toBe('https://masti.example/api/v1/media/stream/v99?quality=360p');
+  expect(meta.availableQualities).toEqual(['360p', '720p']);
+  expect(meta.adaptiveConfig.targetSegmentDuration).toBe(2);
+
+  expect(parseByteRange('bytes=0-1023', 4096)).toEqual({ status: 206, start: 0, end: 1023 });
+  expect(parseByteRange('bytes=5000-6000', 4096)).toEqual({ status: 416, start: 0, end: 0 });
+  expect(parseByteRange(null, 4096)).toEqual({ status: 200, start: 0, end: 4095 });
+
+  expect(normalizeStorageKey('hls/vid_1/720p/seg_0000.ts')).toBe('hls/vid_1/720p/seg_0000.ts');
+  expect(normalizeStorageKey('../../etc/passwd')).toBeNull();
 });
