@@ -9,6 +9,7 @@ import adminRouter from './routes/admin';
 import socialRouter from './routes/social';
 import videosRouter from './routes/videos';
 import searchRouter from './routes/search';
+import hlsRouter from './routes/hls';
 import { db } from './db';
 import { authenticate, requireAdmin } from './middleware/auth';
 
@@ -64,7 +65,9 @@ const getApiRootDiscovery = (req: express.Request) => {
       },
       feed: {
         videoFeed: `${baseUrl}/api/videos/feed`,
-        qualities: ['1080p', '720p', '460p', '360p', '260p', 'auto']
+        qualities: ['1080p', '720p', '460p', '360p', '260p', 'auto'],
+        hlsMaster: `${baseUrl}/api/v1/hls/:videoId/master.m3u8`,
+        hlsDataSaver: `${baseUrl}/api/v1/hls/:videoId/master.m3u8?dataSaver=1`
       },
       social: {
         like: `${baseUrl}/api/v1/social/like`,
@@ -77,7 +80,8 @@ const getApiRootDiscovery = (req: express.Request) => {
       },
       media: {
         upload: `${baseUrl}/api/v1/media/upload`,
-        streaming: `${baseUrl}/uploads/:filename`
+        streaming: `${baseUrl}/uploads/:filename`,
+        hlsMaster: `${baseUrl}/api/v1/hls/:videoId/master.m3u8`
       },
       monetization: {
         stats: `${baseUrl}/api/v1/social/monetization/:email`,
@@ -106,6 +110,7 @@ const getApiRootDiscovery = (req: express.Request) => {
 app.use(['/api/v1/auth', '/api/auth'], authRouter);
 app.use(['/api/v1/videos', '/api/videos'], videosRouter);
 app.use(['/api/v1/media', '/api/media'], mediaRouter);
+app.use(['/api/v1/hls', '/api/hls'], hlsRouter);
 app.use(['/api/v1/keys', '/api/keys'], keysRouter);
 app.use(['/api/v1/admin', '/api/admin'], adminRouter);
 app.use(['/api/v1/social', '/api/social', '/api/v1/users', '/api/users'], socialRouter);
@@ -135,6 +140,68 @@ app.post(['/api/v1/admob', '/api/admob'], authenticate, requireAdmin, (req, res)
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to update AdMob config' });
   }
+});
+
+// One-click ZIP download endpoint for all files updated today
+app.get(['/api/v1/download-updates', '/api/download-updates'], async (_req, res) => {
+  try {
+    const nodeFs = await import('node:fs');
+    const zipPath = path.resolve(process.cwd(), 'public/downloads/masti-updated-files-today.zip');
+    if (nodeFs.existsSync(zipPath)) {
+      const buf = nodeFs.readFileSync(zipPath);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="masti-updated-files-today.zip"');
+      res.setHeader('Content-Length', String(buf.byteLength));
+      return res.status(200).send(buf);
+    }
+    return res.status(404).json({ success: false, error: 'Update archive not found' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// JSON list of all files updated today
+app.get(['/api/v1/updated-files', '/api/updated-files'], (req, res) => {
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const baseUrl = host ? `${proto}://${host}` : '';
+  return res.status(200).json({
+    success: true,
+    downloadZipUrl: `${baseUrl}/api/v1/download-updates`,
+    directZipUrl: `${baseUrl}/api/download-updates`,
+    totalFiles: 21,
+    updatedCategories: {
+      frontend_video_streaming: [
+        'src/legacy-app/components/VideoPlayerModal.tsx',
+        'src/legacy-app/services/videoEncoding.ts',
+        'src/legacy-app/services/wasmVideoEncoding.ts',
+        'src/legacy-app/utils/adaptiveStreaming.ts',
+        'src/legacy-app/components/ConnectHub.tsx',
+        'src/legacy-app/components/UploadHub.tsx',
+        'src/legacy-app/context/AuthContext.tsx',
+        'src/legacy-app/utils/apiUrl.ts',
+        'src/legacy-app/types.ts',
+      ],
+      backend_server_hls: [
+        'src/server/legacy/routes/hls.ts',
+        'src/server/legacy/services/videoQuality.ts',
+        'src/server/legacy/routes/videos.ts',
+        'src/server/legacy/routes/media.ts',
+        'src/server/legacy/services/urlSafety.ts',
+        'src/server/legacy/db.ts',
+      ],
+      user_payout_and_withdrawal: [
+        'src/legacy-app/components/WithdrawalRequests.tsx',
+        'src/legacy-app/components/UserMonetizationCard.tsx',
+      ],
+      tests: [
+        'src/legacy-app/utils/adaptiveStreaming.test.ts',
+        'src/server/legacy/services/videoQuality.test.ts',
+        'src/server/legacy/services/urlSafety.test.ts',
+        'src/legacy-app/utils/apiUrl.test.ts',
+      ],
+    },
+  });
 });
 
 // API Root Discovery & Health Endpoints

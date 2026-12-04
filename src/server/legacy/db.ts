@@ -7,8 +7,8 @@ bcrypt.setRandomFallback((n: number) => {
   catch { return Array.from({ length: n }, () => Math.floor(Math.random() * 256)); }
 });
 import { v4 as uuidv4 } from 'uuid';
-import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig, WatchEvent } from '@/legacy-app/types';
-import { buildQualityOptions } from './services/videoQuality';
+import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig, WatchEvent, PayoutBankKycDetails, PayoutMethod, PanVerificationStatus } from '@/legacy-app/types';
+import { buildQualityOptions, buildAdaptiveStreamMeta } from './services/videoQuality';
 import {
   buildUserInterestProfile,
   rankVideoFeed,
@@ -2491,10 +2491,189 @@ class Database {
     return { viewsCount: media.viewsCount || 0, earningsEarned };
   }
 
+  extractPayoutKycFields(raw: any = {}): PayoutBankKycDetails {
+    if (!raw || typeof raw !== 'object') return {};
+    const merged: Record<string, any> = {
+      ...(typeof raw.address === 'object' && raw.address ? raw.address : {}),
+      ...(typeof raw.kyc === 'object' && raw.kyc ? raw.kyc : {}),
+      ...(typeof raw.panDetails === 'object' && raw.panDetails ? raw.panDetails : {}),
+      ...(typeof raw.contact === 'object' && raw.contact ? raw.contact : {}),
+      ...(typeof raw.bank === 'object' && raw.bank ? raw.bank : {}),
+      ...(typeof raw.bankDetails === 'object' && raw.bankDetails ? raw.bankDetails : {}),
+      ...(typeof raw.payoutSetup === 'object' && raw.payoutSetup ? raw.payoutSetup : {}),
+      ...raw,
+    };
+
+    const str = (...keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const v = merged[k];
+        if (v !== undefined && v !== null) {
+          const s = String(v).trim();
+          if (s.length > 0) return s;
+        }
+      }
+      return undefined;
+    };
+
+    const explicitOriginalName = str('originalName', 'original_name', 'realName', 'real_name', 'fullName', 'full_name', 'legalName', 'legal_name');
+    const explicitHolderName = str('accountHolderName', 'account_holder_name', 'beneficiaryName', 'beneficiary_name', 'holderName', 'holder_name');
+    const originalName = explicitOriginalName || explicitHolderName;
+    const accountHolderName = explicitHolderName || explicitOriginalName;
+
+    const bankName = str('bankName', 'bank_name', 'bankTitle');
+    const rawAccountNumber = str('accountNumber', 'account_number', 'bankAccountNumber', 'bank_account_number', 'accNumber', 'acNo', 'accountNo');
+    const accountNumber = rawAccountNumber ? rawAccountNumber.replace(/\s+/g, '') : undefined;
+
+    const rawIfsc = str('ifsc', 'ifscCode', 'ifsc_code', 'bankIfsc', 'bank_ifsc', 'fciCode', 'fci');
+    const ifsc = rawIfsc ? rawIfsc.toUpperCase().replace(/\s+/g, '') : undefined;
+
+    const explicitPhonePe = str('phonepeUpiId', 'phonePeUpiId', 'phonepe_upi_id', 'phonepeId', 'phonePeId', 'phonepeUpi', 'phonePeUpi', 'phonepeNumber', 'phonePeNumber');
+    const explicitUpi = str('upiId', 'upi_id', 'upi', 'vpa');
+    const methodHint = String(merged.method || merged.payoutMethod || '').trim().toLowerCase();
+    const phonepeUpiId = explicitPhonePe || (methodHint === 'phonepe' ? explicitUpi : undefined);
+    const upiId = explicitUpi || phonepeUpiId;
+
+    const rawPan = str('panNumber', 'pan_number', 'permanentAccountNumber', 'permanent_account_number', 'panCardNumber', 'pan_card_number', 'panCardNo', 'panCard', 'pan');
+    const panNumber = rawPan ? rawPan.toUpperCase().replace(/\s+/g, '').slice(0, 10) : undefined;
+    const panHolderName = str('panHolderName', 'pan_holder_name', 'panName', 'pan_name', 'panCardName', 'pan_card_name', 'nameOnPan');
+
+    const rawStatusStr = str('panVerificationStatus', 'pan_verification_status', 'panStatus', 'pan_status', 'kycStatus');
+    const rawBool = merged.panVerified ?? merged.pan_verified ?? merged.isPanVerified ?? merged.is_pan_verified;
+
+    let panVerificationStatus: PanVerificationStatus | undefined;
+    let panVerified: boolean | undefined;
+
+    if (rawStatusStr) {
+      const lower = rawStatusStr.toLowerCase();
+      if (lower === 'verified' || lower === 'approved' || lower === 'valid' || lower === 'true') {
+        panVerificationStatus = 'verified';
+        panVerified = true;
+      } else if (lower === 'rejected' || lower === 'failed' || lower === 'invalid') {
+        panVerificationStatus = 'rejected';
+        panVerified = false;
+      } else if (lower === 'pending' || lower === 'in_review' || lower === 'submitted') {
+        panVerificationStatus = 'pending';
+        panVerified = false;
+      } else if (lower === 'unverified') {
+        panVerificationStatus = 'unverified';
+        panVerified = false;
+      }
+    }
+
+    if (rawBool !== undefined && rawBool !== null && rawBool !== '') {
+      const boolVal = rawBool === true || String(rawBool).toLowerCase() === 'true' || rawBool === 1 || String(rawBool) === '1';
+      panVerified = boolVal;
+      if (!panVerificationStatus) {
+        panVerificationStatus = boolVal ? 'verified' : (panNumber ? 'pending' : 'unverified');
+      }
+    }
+
+    const country = str('country', 'countryName', 'country_name');
+    const state = str('state', 'stateName', 'state_name', 'province');
+    const post = str('post', 'postOffice', 'post_office', 'po');
+    const rawZip = str('zipCode', 'zip_code', 'zip', 'pinCode', 'pin_code', 'pincode', 'postalCode', 'postal_code');
+    const zipCode = rawZip ? rawZip.replace(/\s+/g, '') : undefined;
+    const district = str('district', 'dist', 'districtName', 'district_name');
+    const rawMobile = str('mobileNumber', 'mobile_number', 'mobile', 'phoneNumber', 'phone_number', 'phone', 'contactNumber', 'contact_number');
+    const mobileNumber = rawMobile ? rawMobile.replace(/\s+/g, '') : undefined;
+    const rawGmail = str('gmailAddress', 'gmail_address', 'gmail', 'payoutEmail', 'payout_email', 'kycEmail', 'userEmail', 'email');
+    const gmailAddress = rawGmail && rawGmail.includes('@') ? rawGmail.toLowerCase() : undefined;
+
+    return {
+      ...(originalName ? { originalName } : {}),
+      ...(accountHolderName ? { accountHolderName } : {}),
+      ...(bankName ? { bankName } : {}),
+      ...(accountNumber ? { accountNumber } : {}),
+      ...(ifsc ? { ifsc } : {}),
+      ...(upiId ? { upiId } : {}),
+      ...(phonepeUpiId ? { phonepeUpiId } : {}),
+      ...(panNumber ? { panNumber } : {}),
+      ...(panHolderName ? { panHolderName } : {}),
+      ...(panVerified !== undefined ? { panVerified } : {}),
+      ...(panVerificationStatus ? { panVerificationStatus } : {}),
+      ...(country ? { country } : {}),
+      ...(state ? { state } : {}),
+      ...(post ? { post } : {}),
+      ...(zipCode ? { zipCode } : {}),
+      ...(district ? { district } : {}),
+      ...(mobileNumber ? { mobileNumber } : {}),
+      ...(gmailAddress ? { gmailAddress } : {}),
+    };
+  }
+
+  private enrichPayoutRecord(p: PayoutTransaction): PayoutTransaction {
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    const user =
+      this.findUserById(p.userId) ||
+      this.findUserByIdentifier(p.userId) ||
+      (p.userEmail ? this.findUserByEmail(p.userEmail) : undefined) ||
+      (p.gmailAddress ? this.findUserByEmail(p.gmailAddress) : undefined);
+
+    const bankDetails = ((user as any)?.monetizationSettings?.bankDetails || {}) as PayoutBankKycDetails;
+    const resolvedName =
+      (user?.name && !genericNames.has(user.name.trim().toLowerCase()) ? user.name.trim() : '') ||
+      (p.userName && !genericNames.has(p.userName.trim().toLowerCase()) ? p.userName.trim() : '') ||
+      user?.name ||
+      p.userName;
+
+    const parsed = this.parseOrFormatPayoutDetails({
+      method: p.method,
+      accountInfo: p.accountInfo,
+      originalName: p.originalName || bankDetails.originalName || resolvedName,
+      accountHolderName: p.accountHolderName || bankDetails.accountHolderName,
+      bankName: p.bankName || bankDetails.bankName,
+      accountNumber: p.accountNumber || bankDetails.accountNumber,
+      ifsc: p.ifsc || bankDetails.ifsc,
+      upiId: p.upiId || bankDetails.upiId,
+      phonepeUpiId: p.phonepeUpiId || bankDetails.phonepeUpiId,
+      panNumber: p.panNumber || bankDetails.panNumber,
+      panHolderName: p.panHolderName || bankDetails.panHolderName,
+      panVerified: p.panVerified ?? bankDetails.panVerified,
+      panVerificationStatus: p.panVerificationStatus || bankDetails.panVerificationStatus,
+      country: p.country || bankDetails.country,
+      state: p.state || bankDetails.state,
+      post: p.post || bankDetails.post,
+      zipCode: p.zipCode || bankDetails.zipCode,
+      district: p.district || bankDetails.district,
+      mobileNumber: p.mobileNumber || bankDetails.mobileNumber || (user as any)?.mobileNumber,
+      gmailAddress: p.gmailAddress || bankDetails.gmailAddress || (user as any)?.gmailAddress || p.userEmail || user?.email,
+      userName: resolvedName
+    });
+
+    return {
+      ...p,
+      userId: user?.id || p.userId,
+      accountInfo: p.accountInfo || parsed.accountInfo,
+      originalName: p.originalName || parsed.originalName,
+      accountHolderName: p.accountHolderName || parsed.accountHolderName,
+      bankName: p.bankName || parsed.bankName,
+      accountNumber: p.accountNumber || parsed.accountNumber,
+      ifsc: p.ifsc || parsed.ifsc,
+      upiId: p.upiId || parsed.upiId,
+      phonepeUpiId: p.phonepeUpiId || parsed.phonepeUpiId,
+      panNumber: p.panNumber || parsed.panNumber,
+      panHolderName: p.panHolderName || parsed.panHolderName,
+      panVerified: p.panVerified ?? parsed.panVerified,
+      panVerificationStatus: p.panVerificationStatus || parsed.panVerificationStatus,
+      country: p.country || parsed.country,
+      state: p.state || parsed.state,
+      post: p.post || parsed.post,
+      zipCode: p.zipCode || parsed.zipCode,
+      district: p.district || parsed.district,
+      mobileNumber: p.mobileNumber || parsed.mobileNumber,
+      gmailAddress: p.gmailAddress || parsed.gmailAddress,
+      userName: resolvedName || 'Masti Creator',
+      userEmail: user?.email || p.userEmail || parsed.gmailAddress || '',
+      avatarUrl: (user as any)?.avatarUrl || p.avatarUrl || ''
+    };
+  }
+
   getMonetizationData(userIdOrEmail: string): MonetizationData {
     const user = this.findUserByIdentifier(userIdOrEmail);
     const userId = user?.id || userIdOrEmail;
     const aliasSet = this.getUserAliasIds(user, userId);
+    const storedGmail = String((user as any)?.monetizationSettings?.bankDetails?.gmailAddress || (user as any)?.gmailAddress || '').trim().toLowerCase();
+    if (storedGmail) aliasSet.add(storedGmail);
 
     const userMedia = this.data.media_files.filter(
       m => aliasSet.has(String(m.userId || '').toLowerCase()) ||
@@ -2505,6 +2684,7 @@ class Database {
 
     // Custom admin overrides if configured
     const custom = (user as any)?.monetizationSettings || {};
+    const savedBank = (custom.bankDetails || {}) as PayoutBankKycDetails;
     const isExplicitlyDisabled = (user as any)?.monetizationStatus === 'disabled' || custom.isEnabled === false;
 
     // RPM ₹1.00 per 1k views by default
@@ -2517,10 +2697,14 @@ class Database {
       ? Number(custom.totalEarnings)
       : (calculatedGross + baseBonus);
 
-    const userPayouts = this.data.payouts.filter(p =>
-      p.userId === userId ||
-      (user && (p.userId === user.id || (user.email && p.userId === user.email)))
-    );
+    const userPayouts = this.data.payouts
+      .filter(p =>
+        aliasSet.has(String(p.userId || '').toLowerCase()) ||
+        (p.userEmail && aliasSet.has(String(p.userEmail).toLowerCase())) ||
+        (p.gmailAddress && aliasSet.has(String(p.gmailAddress).toLowerCase()))
+      )
+      .map(p => this.enrichPayoutRecord(p));
+
     const totalPaidOut = userPayouts.filter(p => p.status === 'completed').reduce((sum, p) => sum + p.amount, 0);
     const walletBalance = (custom.walletBalance !== undefined && custom.walletBalance !== null)
       ? Number(custom.walletBalance)
@@ -2540,6 +2724,41 @@ class Database {
       ? 'Monetization is ACTIVE on Masti Video App. Earnings from views and payouts are enabled.'
       : 'Monetization is DISABLED on Masti Video App by Admin. Views will NOT earn revenue and payouts are blocked.';
 
+    const panNumber = savedBank.panNumber || custom.panNumber || '';
+    const panVerificationStatus: PanVerificationStatus =
+      savedBank.panVerificationStatus ||
+      (savedBank.panVerified === true ? 'verified' : panNumber ? 'pending' : 'unverified');
+    const panVerified = savedBank.panVerified === true || panVerificationStatus === 'verified';
+
+    const bankDetails: PayoutBankKycDetails = {
+      originalName: savedBank.originalName || custom.originalName || (user as any)?.originalName || savedBank.accountHolderName || user?.name || '',
+      accountHolderName: savedBank.accountHolderName || custom.accountHolderName || savedBank.originalName || user?.name || '',
+      bankName: savedBank.bankName || custom.bankName || '',
+      accountNumber: savedBank.accountNumber || custom.accountNumber || '',
+      ifsc: savedBank.ifsc || custom.ifsc || '',
+      upiId: savedBank.upiId || custom.upiId || (user as any)?.upiId || savedBank.phonepeUpiId || '',
+      phonepeUpiId: savedBank.phonepeUpiId || custom.phonepeUpiId || savedBank.upiId || '',
+      panNumber,
+      panHolderName: savedBank.panHolderName || custom.panHolderName || '',
+      panVerified,
+      panVerificationStatus,
+      country: savedBank.country || '',
+      state: savedBank.state || '',
+      post: savedBank.post || '',
+      zipCode: savedBank.zipCode || '',
+      district: savedBank.district || '',
+      mobileNumber: savedBank.mobileNumber || (user as any)?.mobileNumber || '',
+      gmailAddress: savedBank.gmailAddress || (user as any)?.gmailAddress || user?.email || '',
+      updatedAt: savedBank.updatedAt || custom.payoutSetupUpdatedAt || undefined,
+    };
+
+    const payoutSetupCompleted = Boolean(
+      bankDetails.accountNumber ||
+      bankDetails.upiId ||
+      bankDetails.phonepeUpiId ||
+      bankDetails.panNumber
+    );
+
     return {
       userId,
       userName: user?.name,
@@ -2558,16 +2777,158 @@ class Database {
       totalViews,
       monetizedViews,
       currency: 'INR',
-      bankDetails: {
-        upiId: custom.upiId || (user as any)?.upiId || '',
-        accountNumber: custom.bankDetails?.accountNumber || custom.accountNumber || '',
-        ifsc: custom.bankDetails?.ifsc || custom.ifsc || '',
-        bankName: custom.bankDetails?.bankName || custom.bankName || '',
-        accountHolderName: custom.bankDetails?.accountHolderName || custom.accountHolderName || user?.name || '',
-        panNumber: custom.bankDetails?.panNumber || custom.panNumber || '',
-        panHolderName: custom.bankDetails?.panHolderName || custom.panHolderName || ''
-      },
+      payoutSetupCompleted,
+      payoutSetupUpdatedAt: bankDetails.updatedAt,
+      bankDetails,
       payouts: userPayouts
+    };
+  }
+
+  savePayoutSetup(userIdOrEmail: string, setupInput: any): MonetizationData {
+    const kyc = this.extractPayoutKycFields(setupInput);
+    if (kyc.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(kyc.panNumber)) {
+      throw new Error('Valid 10-character PAN Card Number dalein (e.g. ABCDE1234F).');
+    }
+
+    const rawLoginEmail = (typeof setupInput?.userEmail === 'string' && setupInput.userEmail.includes('@') ? setupInput.userEmail : undefined)
+      || (typeof setupInput?.email === 'string' && setupInput.email.includes('@') ? setupInput.email : undefined);
+    const emailCandidate = rawLoginEmail || kyc.gmailAddress;
+    let user = this.findUserByIdentifier(userIdOrEmail);
+    if (!user) {
+      user = this.resolveOrSyncActor({
+        userId: userIdOrEmail,
+        firebaseUid: setupInput?.firebaseUid || setupInput?.uid,
+        email: emailCandidate,
+        userName: setupInput?.userName || setupInput?.name || kyc.originalName || kyc.accountHolderName,
+        userAvatar: setupInput?.userAvatar || setupInput?.avatarUrl,
+      });
+    }
+
+    if (!user && emailCandidate) {
+      user = this.findUserByEmail(emailCandidate);
+    }
+
+    if (!user) {
+      const cleanId = String(userIdOrEmail || '').trim();
+      const randomKey = 'mb_live_' + uuidv4().replace(/-/g, '').slice(0, 24);
+      const fallbackEmail = emailCandidate || (cleanId.includes('@') ? cleanId.toLowerCase() : `${cleanId}@users.mastibase.app`);
+      user = {
+        id: cleanId,
+        name: kyc.originalName || kyc.accountHolderName || (fallbackEmail.includes('@') ? fallbackEmail.split('@')[0] : 'Masti Creator'),
+        email: fallbackEmail,
+        role: 'user',
+        passwordHash: 'synced_user',
+        apiKey: randomKey,
+        monetizationStatus: 'disabled',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      this.data.users.push(user);
+      this.data.api_keys.push({
+        id: 'key_' + uuidv4().slice(0, 8),
+        userId: user.id,
+        keyName: `Creator API Key (${user.email})`,
+        key: randomKey,
+        createdAt: new Date().toISOString()
+      });
+    }
+
+    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
+    if (kyc.originalName && (!user.name || genericNames.has(user.name.trim().toLowerCase()))) {
+      user.name = kyc.originalName;
+    }
+
+    const currentSettings = { ...((user as any).monetizationSettings || {}) };
+    const existingBank = (currentSettings.bankDetails || {}) as PayoutBankKycDetails;
+    const nowIso = new Date().toISOString();
+
+    const nextPanNumber = kyc.panNumber ?? existingBank.panNumber;
+    const nextPanStatus: PanVerificationStatus =
+      kyc.panVerificationStatus ||
+      (kyc.panVerified === true ? 'verified' : kyc.panVerified === false ? (nextPanNumber ? 'pending' : 'unverified') : existingBank.panVerificationStatus) ||
+      (nextPanNumber ? 'pending' : 'unverified');
+    const nextPanVerified = kyc.panVerified ?? (nextPanStatus === 'verified' ? true : existingBank.panVerified ?? false);
+
+    const nextBankDetails: PayoutBankKycDetails = {
+      ...existingBank,
+      ...kyc,
+      originalName: kyc.originalName || existingBank.originalName || kyc.accountHolderName || existingBank.accountHolderName || user.name,
+      accountHolderName: kyc.accountHolderName || existingBank.accountHolderName || kyc.originalName || existingBank.originalName || user.name,
+      upiId: kyc.upiId || kyc.phonepeUpiId || existingBank.upiId || existingBank.phonepeUpiId,
+      phonepeUpiId: kyc.phonepeUpiId || existingBank.phonepeUpiId || (String(setupInput?.method || '').toLowerCase() === 'phonepe' ? kyc.upiId : undefined),
+      panNumber: nextPanNumber,
+      panHolderName: kyc.panHolderName || existingBank.panHolderName,
+      panVerified: nextPanVerified,
+      panVerificationStatus: nextPanStatus,
+      gmailAddress: kyc.gmailAddress || existingBank.gmailAddress || user.email,
+      updatedAt: nowIso,
+    };
+
+    (user as any).monetizationSettings = {
+      ...currentSettings,
+      upiId: nextBankDetails.upiId || currentSettings.upiId,
+      accountHolderName: nextBankDetails.accountHolderName || currentSettings.accountHolderName,
+      payoutSetupUpdatedAt: nowIso,
+      bankDetails: nextBankDetails,
+    };
+    if (nextBankDetails.upiId) (user as any).upiId = nextBankDetails.upiId;
+    if (nextBankDetails.mobileNumber) (user as any).mobileNumber = nextBankDetails.mobileNumber;
+    if (nextBankDetails.originalName) (user as any).originalName = nextBankDetails.originalName;
+    if (nextBankDetails.gmailAddress) (user as any).gmailAddress = nextBankDetails.gmailAddress;
+    user.updatedAt = nowIso;
+
+    this.persist();
+    return this.getMonetizationData(user.id);
+  }
+
+  verifyPayoutPan(
+    payoutIdOrUserId: string,
+    panVerified: boolean,
+    panVerificationStatus?: PanVerificationStatus
+  ): { payout?: PayoutTransaction; monetization?: MonetizationData } {
+    const nextStatus: PanVerificationStatus = panVerificationStatus || (panVerified ? 'verified' : 'rejected');
+    const nextBool = nextStatus === 'verified' ? true : Boolean(panVerified);
+    const nowIso = new Date().toISOString();
+
+    const payout = this.data.payouts.find(p => p.id === payoutIdOrUserId);
+    const targetUser = payout
+      ? (this.findUserById(payout.userId) || this.findUserByIdentifier(payout.userId))
+      : this.findUserByIdentifier(payoutIdOrUserId);
+
+    if (payout) {
+      payout.panVerified = nextBool;
+      payout.panVerificationStatus = nextStatus;
+      payout.updatedAt = nowIso;
+      const txEntry = (this.data.transaction_history || []).find(t => t.payoutId === payout.id);
+      if (txEntry) {
+        txEntry.panVerified = nextBool;
+        txEntry.panVerificationStatus = nextStatus;
+      }
+    }
+
+    if (targetUser) {
+      const settings = { ...((targetUser as any).monetizationSettings || {}) };
+      const existingBank = { ...(settings.bankDetails || {}) };
+      (targetUser as any).monetizationSettings = {
+        ...settings,
+        bankDetails: {
+          ...existingBank,
+          panVerified: nextBool,
+          panVerificationStatus: nextStatus,
+          updatedAt: nowIso,
+        },
+      };
+      targetUser.updatedAt = nowIso;
+    }
+
+    if (!payout && !targetUser) {
+      throw new Error('Payout request or user not found.');
+    }
+
+    this.persist();
+    return {
+      payout: payout ? this.enrichPayoutRecord(payout) : undefined,
+      monetization: targetUser ? this.getMonetizationData(targetUser.id) : undefined,
     };
   }
 
@@ -2581,6 +2942,8 @@ class Database {
     upiId?: string;
     accountHolderName?: string;
     note?: string;
+    bankDetails?: PayoutBankKycDetails;
+    payoutSetup?: PayoutBankKycDetails;
   }): MonetizationData {
     let user = this.findUserByIdentifier(userIdOrEmail);
     if (!user && userIdOrEmail.includes('@')) {
@@ -2643,6 +3006,10 @@ class Database {
     };
     user.updatedAt = new Date().toISOString();
 
+    if (update.bankDetails || update.payoutSetup) {
+      this.savePayoutSetup(user.id, update.payoutSetup || update.bankDetails);
+    }
+
     if (hasStatusChange && newStatus !== existingStatus) {
       this.createNotification({
         userId: user.id,
@@ -2661,19 +3028,51 @@ class Database {
   }
 
   parseOrFormatPayoutDetails(params: {
-    method: 'upi' | 'bank_transfer' | 'bank' | 'paytm';
+    method: PayoutMethod;
     accountInfo?: string;
+    originalName?: string;
     accountHolderName?: string;
     bankName?: string;
     accountNumber?: string;
     ifsc?: string;
     upiId?: string;
+    phonepeUpiId?: string;
     panNumber?: string;
     panHolderName?: string;
+    panVerified?: boolean;
+    panVerificationStatus?: PanVerificationStatus;
+    country?: string;
+    state?: string;
+    post?: string;
+    zipCode?: string;
+    district?: string;
+    mobileNumber?: string;
+    gmailAddress?: string;
     userName?: string;
   }) {
-    const { method, panHolderName, userName } = params;
-    let { accountInfo = '', accountHolderName, bankName, accountNumber, ifsc, upiId, panNumber } = params;
+    const {
+      method,
+      panHolderName,
+      originalName,
+      userName,
+      country,
+      state,
+      post,
+      zipCode,
+      district,
+      mobileNumber,
+      gmailAddress,
+    } = params;
+    let {
+      accountInfo = '',
+      accountHolderName,
+      bankName,
+      accountNumber,
+      ifsc,
+      upiId,
+      phonepeUpiId,
+      panNumber
+    } = params;
     accountInfo = String(accountInfo || '').trim();
 
     if (!panNumber && accountInfo) {
@@ -2685,17 +3084,29 @@ class Database {
       : undefined;
     const cleanPanHolderName = panHolderName ? String(panHolderName).trim() : undefined;
 
-    const isUpiMethod = method === 'upi' || method === 'paytm' || (!accountNumber && accountInfo.includes('@'));
+    const isBankExplicit = method === 'bank_transfer' || method === 'bank';
+    const isUpiMethod = method === 'upi' || method === 'paytm' || method === 'phonepe' || (!isBankExplicit && !accountNumber && accountInfo.includes('@'));
+
+    if (!phonepeUpiId && method === 'phonepe' && upiId) {
+      phonepeUpiId = upiId;
+    }
+    if (!upiId && phonepeUpiId) {
+      upiId = phonepeUpiId;
+    }
 
     if (isUpiMethod) {
       if (!upiId) {
         const upiMatch = accountInfo.match(/([a-zA-Z0-9.\-_]{2,}@[a-zA-Z0-9.\-_]+)/);
         if (upiMatch) upiId = upiMatch[1];
-        else if (accountInfo && !accountInfo.includes('A/C')) upiId = accountInfo.replace(/^UPI:\s*/i, '').replace(/\s*\([^)]*\)$/, '').trim();
+        else if (accountInfo && !accountInfo.includes('A/C')) upiId = accountInfo.replace(/^(?:UPI|PhonePe(?:\s*UPI)?):\s*/i, '').replace(/\s*\([^)]*\)$/, '').trim();
+      }
+      if (!phonepeUpiId && upiId) {
+        phonepeUpiId = method === 'phonepe' || /@(ybl|ibl|axl)/i.test(upiId) ? upiId : undefined;
       }
       if (!accountHolderName) {
         const holderMatch = accountInfo.match(/(?:Holder|Name|Beneficiary|A\/C Holder)[:\s]+([^,\n)]+)/i);
         if (holderMatch) accountHolderName = holderMatch[1].trim();
+        else if (originalName) accountHolderName = originalName;
         else if (userName) accountHolderName = userName;
       }
     } else {
@@ -2727,49 +3138,71 @@ class Database {
       if (!accountHolderName) {
         const holderMatch = accountInfo.match(/(?:Holder|Name|Beneficiary|A\/C Holder)[:\s]+([^,\n)]+)/i);
         if (holderMatch) accountHolderName = holderMatch[1].trim();
+        else if (originalName) accountHolderName = originalName;
         else if (userName) accountHolderName = userName;
       }
     }
 
+    const cleanOriginalName = (originalName || accountHolderName || userName || 'Masti Creator').trim();
+    const cleanHolderName = (accountHolderName || cleanOriginalName).trim();
+
     let cleanAccountInfo = '';
     if (isUpiMethod) {
-      cleanAccountInfo = `UPI: ${upiId || accountInfo || 'N/A'}${accountHolderName ? ` (${accountHolderName})` : ''}`;
+      const displayUpi = phonepeUpiId || upiId || accountInfo || 'N/A';
+      const label = method === 'phonepe' ? 'PhonePe UPI' : 'UPI';
+      cleanAccountInfo = `${label}: ${displayUpi}${cleanHolderName ? ` (${cleanHolderName})` : ''}`;
     } else {
-      cleanAccountInfo = `Bank: ${bankName || 'Bank'}, A/C: ${accountNumber || 'N/A'}, IFSC: ${ifsc || 'N/A'}${accountHolderName ? `, Holder: ${accountHolderName}` : ''}`;
+      cleanAccountInfo = `Bank: ${bankName || 'Bank'}, A/C: ${accountNumber || 'N/A'}, IFSC: ${ifsc || 'N/A'}${cleanHolderName ? `, Holder: ${cleanHolderName}` : ''}`;
     }
+
+    const cleanStatus: PanVerificationStatus =
+      params.panVerificationStatus ||
+      (params.panVerified === true ? 'verified' : cleanPanNumber ? 'pending' : 'unverified');
+    const cleanPanVerified = params.panVerified === true || cleanStatus === 'verified';
 
     return {
       accountInfo: cleanAccountInfo,
-      accountHolderName: accountHolderName || userName || 'Masti Creator',
+      originalName: cleanOriginalName,
+      accountHolderName: cleanHolderName,
       bankName: bankName || (isUpiMethod ? undefined : 'Bank Transfer'),
       accountNumber: accountNumber || undefined,
       ifsc: ifsc ? ifsc.toUpperCase() : undefined,
       upiId: upiId || undefined,
+      phonepeUpiId: phonepeUpiId || undefined,
       panNumber: cleanPanNumber || undefined,
-      panHolderName: cleanPanHolderName || undefined
+      panHolderName: cleanPanHolderName || undefined,
+      panVerified: cleanPanVerified,
+      panVerificationStatus: cleanStatus,
+      country: country ? String(country).trim() : undefined,
+      state: state ? String(state).trim() : undefined,
+      post: post ? String(post).trim() : undefined,
+      zipCode: zipCode ? String(zipCode).trim() : undefined,
+      district: district ? String(district).trim() : undefined,
+      mobileNumber: mobileNumber ? String(mobileNumber).trim() : undefined,
+      gmailAddress: gmailAddress ? String(gmailAddress).trim().toLowerCase() : undefined,
     };
   }
 
   requestPayout(
     userId: string,
     amount: number,
-    method: 'upi' | 'bank_transfer' | 'bank' | 'paytm',
+    method: PayoutMethod,
     accountInfo: string,
-    extraDetails?: {
-      accountHolderName?: string;
-      bankName?: string;
-      accountNumber?: string;
-      ifsc?: string;
-      upiId?: string;
-      panNumber?: string;
-      panHolderName?: string;
+    extraDetails?: PayoutBankKycDetails & {
       userName?: string;
       userAvatar?: string;
+      email?: string;
+      userEmail?: string;
     }
   ): PayoutTransaction {
     const numericAmount = Number(amount);
     if (isNaN(numericAmount) || numericAmount < 1) {
       throw new Error('Minimum withdrawal amount is ₹1.00.');
+    }
+
+    const normalizedExtra = this.extractPayoutKycFields(extraDetails || {});
+    if (normalizedExtra.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizedExtra.panNumber)) {
+      throw new Error('Valid 10-character PAN Card Number dalein (e.g. ABCDE1234F).');
     }
 
     const monetization = this.getMonetizationData(userId);
@@ -2792,8 +3225,11 @@ class Database {
     const incomingMastiAvatar = extraDetails?.userAvatar ? String(extraDetails.userAvatar).trim() : '';
 
     if (user) {
-      if (incomingMastiName && !genericNames.has(incomingMastiName.toLowerCase()) && (!user.name || genericNames.has(user.name.trim().toLowerCase()))) {
-        user.name = incomingMastiName;
+      const preferredName = (incomingMastiName && !genericNames.has(incomingMastiName.toLowerCase()))
+        ? incomingMastiName
+        : (normalizedExtra.originalName && !genericNames.has(normalizedExtra.originalName.toLowerCase()) ? normalizedExtra.originalName : '');
+      if (preferredName && (!user.name || genericNames.has(user.name.trim().toLowerCase()))) {
+        user.name = preferredName;
       }
       if (incomingMastiAvatar && !(user as any).avatarUrl) {
         (user as any).avatarUrl = incomingMastiAvatar;
@@ -2803,21 +3239,39 @@ class Database {
     const mastiDisplayName =
       (user?.name && !genericNames.has(user.name.trim().toLowerCase()) ? user.name.trim() : '') ||
       (incomingMastiName && !genericNames.has(incomingMastiName.toLowerCase()) ? incomingMastiName : '') ||
+      normalizedExtra.originalName ||
       user?.name?.trim() ||
       undefined;
 
+    const savedBank = monetization.bankDetails || {};
     const parsed = this.parseOrFormatPayoutDetails({
       method,
-      accountInfo: (accountInfo && accountInfo.trim().length > 0) ? accountInfo : (monetization.bankDetails?.upiId || (user?.email ? `${user.email.split('@')[0]}@oksbi` : 'creator@oksbi')),
-      accountHolderName: extraDetails?.accountHolderName || monetization.bankDetails?.accountHolderName || mastiDisplayName || user?.name,
-      bankName: extraDetails?.bankName || monetization.bankDetails?.bankName,
-      accountNumber: extraDetails?.accountNumber || monetization.bankDetails?.accountNumber,
-      ifsc: extraDetails?.ifsc || monetization.bankDetails?.ifsc,
-      upiId: extraDetails?.upiId || monetization.bankDetails?.upiId,
-      panNumber: extraDetails?.panNumber || monetization.bankDetails?.panNumber,
-      panHolderName: extraDetails?.panHolderName || monetization.bankDetails?.panHolderName,
+      accountInfo: (accountInfo && accountInfo.trim().length > 0)
+        ? accountInfo
+        : (normalizedExtra.phonepeUpiId || normalizedExtra.upiId || savedBank.phonepeUpiId || savedBank.upiId || (user?.email ? `${user.email.split('@')[0]}@oksbi` : 'creator@oksbi')),
+      originalName: normalizedExtra.originalName || savedBank.originalName || mastiDisplayName || user?.name,
+      accountHolderName: normalizedExtra.accountHolderName || savedBank.accountHolderName || normalizedExtra.originalName || mastiDisplayName || user?.name,
+      bankName: normalizedExtra.bankName || savedBank.bankName,
+      accountNumber: normalizedExtra.accountNumber || savedBank.accountNumber,
+      ifsc: normalizedExtra.ifsc || savedBank.ifsc,
+      upiId: normalizedExtra.upiId || savedBank.upiId,
+      phonepeUpiId: normalizedExtra.phonepeUpiId || savedBank.phonepeUpiId,
+      panNumber: normalizedExtra.panNumber || savedBank.panNumber,
+      panHolderName: normalizedExtra.panHolderName || savedBank.panHolderName,
+      panVerified: normalizedExtra.panVerified ?? savedBank.panVerified,
+      panVerificationStatus: normalizedExtra.panVerificationStatus || savedBank.panVerificationStatus,
+      country: normalizedExtra.country || savedBank.country,
+      state: normalizedExtra.state || savedBank.state,
+      post: normalizedExtra.post || savedBank.post,
+      zipCode: normalizedExtra.zipCode || savedBank.zipCode,
+      district: normalizedExtra.district || savedBank.district,
+      mobileNumber: normalizedExtra.mobileNumber || savedBank.mobileNumber,
+      gmailAddress: normalizedExtra.gmailAddress || savedBank.gmailAddress || user?.email,
       userName: mastiDisplayName || user?.name
     });
+
+    const isBankMethod = method === 'bank_transfer' || method === 'bank';
+    const refPrefix = isBankMethod ? 'BANK_' : (method === 'phonepe' ? 'PHONEPE_' : 'UPI_');
 
     const payout: PayoutTransaction = {
       id: 'pay_' + uuidv4().slice(0, 8),
@@ -2827,37 +3281,68 @@ class Database {
       status: 'pending',
       method,
       accountInfo: parsed.accountInfo,
+      originalName: parsed.originalName,
       accountHolderName: parsed.accountHolderName,
       bankName: parsed.bankName,
       accountNumber: parsed.accountNumber,
       ifsc: parsed.ifsc,
       upiId: parsed.upiId,
+      phonepeUpiId: parsed.phonepeUpiId,
       panNumber: parsed.panNumber,
       panHolderName: parsed.panHolderName,
-      userName: mastiDisplayName || parsed.accountHolderName || 'Masti Creator',
-      userEmail: user?.email || '',
+      panVerified: parsed.panVerified,
+      panVerificationStatus: parsed.panVerificationStatus,
+      country: parsed.country,
+      state: parsed.state,
+      post: parsed.post,
+      zipCode: parsed.zipCode,
+      district: parsed.district,
+      mobileNumber: parsed.mobileNumber,
+      gmailAddress: parsed.gmailAddress,
+      userName: mastiDisplayName || parsed.originalName || parsed.accountHolderName || 'Masti Creator',
+      userEmail: user?.email || parsed.gmailAddress || '',
       avatarUrl: (user as any)?.avatarUrl || incomingMastiAvatar || '',
-      transactionRef: 'MB_' + (method === 'bank_transfer' || method === 'bank' ? 'BANK_' : 'UPI_') + Math.floor(100000000 + Math.random() * 900000000),
+      transactionRef: 'MB_' + refPrefix + Math.floor(100000000 + Math.random() * 900000000),
       createdAt: new Date().toISOString()
     };
 
-    // Deduct from wallet balance in user's monetization settings and remember bankDetails + PAN
+    const nowIso = new Date().toISOString();
+    // Deduct from wallet balance in user's monetization settings and remember full bankDetails + KYC + address
     if (user) {
       if (!(user as any).monetizationSettings) {
         (user as any).monetizationSettings = {};
       }
+      const prevBank = ((user as any).monetizationSettings.bankDetails || {}) as PayoutBankKycDetails;
       const updatedBalance = Math.max(0, Number((monetization.walletBalance - numericAmount).toFixed(2)));
       (user as any).monetizationSettings.walletBalance = updatedBalance;
+      (user as any).monetizationSettings.payoutSetupUpdatedAt = nowIso;
       (user as any).monetizationSettings.bankDetails = {
-        upiId: parsed.upiId || (user as any).monetizationSettings?.bankDetails?.upiId,
-        accountNumber: parsed.accountNumber || (user as any).monetizationSettings?.bankDetails?.accountNumber,
-        ifsc: parsed.ifsc || (user as any).monetizationSettings?.bankDetails?.ifsc,
-        bankName: parsed.bankName || (user as any).monetizationSettings?.bankDetails?.bankName,
-        accountHolderName: parsed.accountHolderName || (user as any).monetizationSettings?.bankDetails?.accountHolderName,
-        panNumber: parsed.panNumber || (user as any).monetizationSettings?.bankDetails?.panNumber,
-        panHolderName: parsed.panHolderName || (user as any).monetizationSettings?.bankDetails?.panHolderName,
+        ...prevBank,
+        originalName: parsed.originalName || prevBank.originalName,
+        accountHolderName: parsed.accountHolderName || prevBank.accountHolderName,
+        bankName: parsed.bankName || prevBank.bankName,
+        accountNumber: parsed.accountNumber || prevBank.accountNumber,
+        ifsc: parsed.ifsc || prevBank.ifsc,
+        upiId: parsed.upiId || prevBank.upiId,
+        phonepeUpiId: parsed.phonepeUpiId || prevBank.phonepeUpiId,
+        panNumber: parsed.panNumber || prevBank.panNumber,
+        panHolderName: parsed.panHolderName || prevBank.panHolderName,
+        panVerified: parsed.panVerified ?? prevBank.panVerified,
+        panVerificationStatus: parsed.panVerificationStatus || prevBank.panVerificationStatus,
+        country: parsed.country || prevBank.country,
+        state: parsed.state || prevBank.state,
+        post: parsed.post || prevBank.post,
+        zipCode: parsed.zipCode || prevBank.zipCode,
+        district: parsed.district || prevBank.district,
+        mobileNumber: parsed.mobileNumber || prevBank.mobileNumber,
+        gmailAddress: parsed.gmailAddress || prevBank.gmailAddress,
+        updatedAt: nowIso,
       };
-      user.updatedAt = new Date().toISOString();
+      if (parsed.upiId) (user as any).upiId = parsed.upiId;
+      if (parsed.mobileNumber) (user as any).mobileNumber = parsed.mobileNumber;
+      if (parsed.originalName) (user as any).originalName = parsed.originalName;
+      if (parsed.gmailAddress) (user as any).gmailAddress = parsed.gmailAddress;
+      user.updatedAt = nowIso;
     }
 
     this.data.payouts.unshift(payout);
@@ -2901,10 +3386,11 @@ class Database {
     const user =
       this.findUserById(payout.userId) ||
       this.findUserByIdentifier(payout.userId) ||
-      (payout.userEmail ? this.findUserByEmail(payout.userEmail) : undefined);
+      (payout.userEmail ? this.findUserByEmail(payout.userEmail) : undefined) ||
+      (payout.gmailAddress ? this.findUserByEmail(payout.gmailAddress) : undefined);
 
     const resolvedUserId = user?.id || payout.userId;
-    const resolvedEmail = (user?.email || payout.userEmail || '').trim();
+    const resolvedEmail = (user?.email || payout.userEmail || payout.gmailAddress || '').trim();
     const resolvedEmailLower = resolvedEmail.toLowerCase();
     const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
     const isNonGeneric = (val?: string) => Boolean(val && val.trim() && !genericNames.has(val.trim().toLowerCase()));
@@ -2931,7 +3417,7 @@ class Database {
     const timePart = validDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
     const fullDateLabel = `${day} ${month} ${year}, ${timePart}`;
 
-    const holderName = String(payout.accountHolderName || user?.name || payout.userName || 'Masti Creator').trim();
+    const holderName = String(payout.accountHolderName || payout.originalName || user?.name || payout.userName || 'Masti Creator').trim();
     // Always prefer the Masti Video App ID's name & DP first!
     const creatorName = (
       (isNonGeneric(user?.name) ? user!.name.trim() : '') ||
@@ -2941,7 +3427,7 @@ class Database {
       'Masti Creator'
     );
     const creatorAvatar = (user as any)?.avatarUrl || payout.avatarUrl || priorEntry?.avatarUrl || '';
-    const bankDetails = (user as any)?.monetizationSettings?.bankDetails || {};
+    const bankDetails = ((user as any)?.monetizationSettings?.bankDetails || {}) as PayoutBankKycDetails;
     const accountKey = priorEntry?.accountKey || this.resolveAccountLedgerKey({
       userId: resolvedUserId,
       email: resolvedEmail,
@@ -2956,17 +3442,28 @@ class Database {
       userName: creatorName,
       userEmail: resolvedEmail,
       avatarUrl: creatorAvatar,
+      originalName: payout.originalName || bankDetails.originalName || holderName,
       accountHolderName: holderName,
       amount: Number(payout.amount) || 0,
       currency: payout.currency || 'INR',
       method: payout.method,
       accountInfo: payout.accountInfo,
-      bankName: payout.bankName,
-      accountNumber: payout.accountNumber,
-      ifsc: payout.ifsc,
-      upiId: payout.upiId,
+      bankName: payout.bankName || bankDetails.bankName,
+      accountNumber: payout.accountNumber || bankDetails.accountNumber,
+      ifsc: payout.ifsc || bankDetails.ifsc,
+      upiId: payout.upiId || bankDetails.upiId,
+      phonepeUpiId: payout.phonepeUpiId || bankDetails.phonepeUpiId,
       panNumber: payout.panNumber || bankDetails.panNumber || undefined,
       panHolderName: payout.panHolderName || bankDetails.panHolderName || undefined,
+      panVerified: payout.panVerified ?? bankDetails.panVerified,
+      panVerificationStatus: payout.panVerificationStatus || bankDetails.panVerificationStatus,
+      country: payout.country || bankDetails.country,
+      state: payout.state || bankDetails.state,
+      post: payout.post || bankDetails.post,
+      zipCode: payout.zipCode || bankDetails.zipCode,
+      district: payout.district || bankDetails.district,
+      mobileNumber: payout.mobileNumber || bankDetails.mobileNumber,
+      gmailAddress: payout.gmailAddress || bankDetails.gmailAddress || resolvedEmail,
       transactionRef: payout.transactionRef,
       requestedAt: payout.createdAt || approvedIso,
       approvedAt: approvedIso,
@@ -3006,15 +3503,17 @@ class Database {
     const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
     const isNonGeneric = (val?: string) => Boolean(val && val.trim() && !genericNames.has(val.trim().toLowerCase()));
 
-    // Live-enrich each permanent entry with the user's Masti Video App ID name, DP, and canonical accountKey
+    // Live-enrich each permanent entry with the user's Masti Video App ID name, DP, KYC, and canonical accountKey
     const enriched = this.data.transaction_history.map(entry => {
       const liveUser =
         this.findUserById(entry.userId) ||
         this.findUserByIdentifier(entry.userId) ||
-        (entry.userEmail ? this.findUserByEmail(entry.userEmail) : undefined);
+        (entry.userEmail ? this.findUserByEmail(entry.userEmail) : undefined) ||
+        (entry.gmailAddress ? this.findUserByEmail(entry.gmailAddress) : undefined);
 
+      const bankDetails = ((liveUser as any)?.monetizationSettings?.bankDetails || {}) as PayoutBankKycDetails;
       const resolvedUserId = liveUser?.id || entry.userId;
-      const resolvedEmail = (liveUser?.email || entry.userEmail || '').trim();
+      const resolvedEmail = (liveUser?.email || entry.userEmail || entry.gmailAddress || '').trim();
       const mastiName = (
         (isNonGeneric(liveUser?.name) ? liveUser!.name.trim() : '') ||
         (isNonGeneric(entry.userName) ? entry.userName.trim() : '') ||
@@ -3034,7 +3533,18 @@ class Database {
         userId: resolvedUserId,
         userName: mastiName,
         userEmail: resolvedEmail,
-        avatarUrl: mastiAvatar
+        avatarUrl: mastiAvatar,
+        originalName: entry.originalName || bankDetails.originalName || entry.accountHolderName,
+        phonepeUpiId: entry.phonepeUpiId || bankDetails.phonepeUpiId,
+        panVerified: entry.panVerified ?? bankDetails.panVerified,
+        panVerificationStatus: entry.panVerificationStatus || bankDetails.panVerificationStatus,
+        country: entry.country || bankDetails.country,
+        state: entry.state || bankDetails.state,
+        post: entry.post || bankDetails.post,
+        zipCode: entry.zipCode || bankDetails.zipCode,
+        district: entry.district || bankDetails.district,
+        mobileNumber: entry.mobileNumber || bankDetails.mobileNumber,
+        gmailAddress: entry.gmailAddress || bankDetails.gmailAddress || resolvedEmail,
       };
     });
 
@@ -3053,7 +3563,10 @@ class Database {
 
     return sorted.filter(entry =>
       aliases.has(String(entry.userId || '').toLowerCase()) ||
-      (emailLower && String(entry.userEmail || '').toLowerCase() === emailLower)
+      (emailLower && (
+        String(entry.userEmail || '').toLowerCase() === emailLower ||
+        String(entry.gmailAddress || '').toLowerCase() === emailLower
+      ))
     );
   }
 
@@ -3206,46 +3719,7 @@ class Database {
 
   getPayouts(): PayoutTransaction[] {
     const list = this.data.payouts || [];
-    const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
-    return list.map(p => {
-      const user =
-        this.findUserById(p.userId) ||
-        this.findUserByIdentifier(p.userId) ||
-        (p.userEmail ? this.findUserByEmail(p.userEmail) : undefined);
-      const bankDetails = (user as any)?.monetizationSettings?.bankDetails || {};
-      const resolvedName =
-        (user?.name && !genericNames.has(user.name.trim().toLowerCase()) ? user.name.trim() : '') ||
-        (p.userName && !genericNames.has(p.userName.trim().toLowerCase()) ? p.userName.trim() : '') ||
-        user?.name ||
-        p.userName;
-      const parsed = this.parseOrFormatPayoutDetails({
-        method: p.method,
-        accountInfo: p.accountInfo,
-        accountHolderName: p.accountHolderName,
-        bankName: p.bankName,
-        accountNumber: p.accountNumber,
-        ifsc: p.ifsc,
-        upiId: p.upiId,
-        panNumber: p.panNumber || bankDetails.panNumber,
-        panHolderName: p.panHolderName || bankDetails.panHolderName,
-        userName: resolvedName
-      });
-      return {
-        ...p,
-        userId: user?.id || p.userId,
-        accountInfo: p.accountInfo || parsed.accountInfo,
-        accountHolderName: p.accountHolderName || parsed.accountHolderName,
-        bankName: p.bankName || parsed.bankName,
-        accountNumber: p.accountNumber || parsed.accountNumber,
-        ifsc: p.ifsc || parsed.ifsc,
-        upiId: p.upiId || parsed.upiId,
-        panNumber: p.panNumber || parsed.panNumber,
-        panHolderName: p.panHolderName || parsed.panHolderName,
-        userName: resolvedName || 'Masti Creator',
-        userEmail: user?.email || p.userEmail || '',
-        avatarUrl: (user as any)?.avatarUrl || p.avatarUrl || ''
-      };
-    });
+    return list.map(p => this.enrichPayoutRecord(p));
   }
 
   // Two-Way App Sync: Save and return real comprehensive data for Masti Video App users
@@ -3270,6 +3744,8 @@ class Database {
       whatsapp?: string;
       telegram?: string;
     };
+    payoutSetup?: PayoutBankKycDetails;
+    bankDetails?: PayoutBankKycDetails;
   }) {
     const cleanEmail = userData.email && userData.email.includes('@') ? userData.email.trim().toLowerCase() : '';
     const genericNames = new Set(['masti user', 'masti creator', 'masti app creator', 'creator', 'user']);
@@ -3445,6 +3921,15 @@ class Database {
       user.followersCount = syncedFollowCounts.followersCount;
       user.followingCount = syncedFollowCounts.followingCount;
       user.updatedAt = new Date().toISOString();
+    }
+
+    const setupPayload = userData.payoutSetup || userData.bankDetails;
+    if (setupPayload && typeof setupPayload === 'object' && Object.keys(setupPayload).length > 0) {
+      try {
+        this.savePayoutSetup(user.id, setupPayload);
+      } catch {
+        // Do not block profile sync if an optional nested PAN field is incomplete
+      }
     }
 
     this.persist();
@@ -4083,9 +4568,10 @@ class Database {
         ? ranked.slice((Math.max(1, page) - 1) * limit, (Math.max(1, page) - 1) * limit + limit)
         : ranked;
 
-    return paginated.map(entry => {
+    return paginated.map((entry, idx) => {
       const video = entry.media;
       const meta = getCreatorMeta(video);
+      const nextEntry = paginated[idx + 1];
 
       const likesCount = likesCountMap.get(video.id) || 0;
       const commentsCount = commentsCountMap.get(video.id) || 0;
@@ -4112,8 +4598,15 @@ class Database {
         baseUrl,
         video.width,
         video.height,
-        (video as any).qualityFiles
+        (video as any).qualityFiles,
+        (video as any).hlsFiles
       );
+      const adaptiveMeta = buildAdaptiveStreamMeta(video, baseUrl);
+      const nextMeta = nextEntry ? buildAdaptiveStreamMeta(nextEntry.media, baseUrl) : null;
+      let nextThumb = nextEntry ? (nextEntry.media.posterUrl || nextEntry.media.thumbnailUrl || nextEntry.media.fileUrl || '') : '';
+      if (nextThumb.startsWith('/') && baseUrl) {
+        nextThumb = `${baseUrl}${nextThumb}`;
+      }
 
       return {
         id: video.id,
@@ -4122,6 +4615,14 @@ class Database {
         thumbnailUrl: fullThumbnailUrl,
         qualities,
         qualityUrls,
+        ...adaptiveMeta,
+        preloadHints: nextEntry && nextMeta ? {
+          nextVideoId: nextEntry.media.id,
+          nextHlsMasterUrl: nextMeta.hlsMasterUrl,
+          nextDataSaverUrl: nextMeta.dataSaverUrl,
+          nextThumbnailUrl: nextThumb,
+          recommendedPreloadBytes: 524288,
+        } : undefined,
         title: video.title || video.originalName,
         caption: video.caption || video.tags?.join(' ') || video.originalName,
         hashtags: video.tags || [],
