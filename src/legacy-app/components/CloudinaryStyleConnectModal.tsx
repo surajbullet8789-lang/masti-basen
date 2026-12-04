@@ -204,7 +204,7 @@ export const CloudinaryStyleConnectModal: React.FC<{ isOpen: boolean; onClose: (
                       <span>3. Return Data to App</span>
                     </div>
                     <p className="text-[11px] text-slate-300">
-                      Masti Bash returns the live video feed, direct HLS / MP4 stream URLs, updated like counts & follower network back to Masti Video App.
+                      Masti Bash returns saved HLS streams when ready, direct MP4 fallbacks, and live like counts & follower data to Masti Video App.
                     </p>
                   </div>
                 </div>
@@ -411,7 +411,7 @@ export const CloudinaryStyleConnectModal: React.FC<{ isOpen: boolean; onClose: (
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
                     <span className="text-cyan-400 font-bold">GET /api/v1/media?mediaType=video</span>
-                    <span className="text-slate-400 text-[11px]">Returns complete video feed with HLS URLs</span>
+                    <span className="text-slate-400 text-[11px]">Returns saved HLS links when ready, with MP4 fallbacks</span>
                   </div>
                 </div>
               </div>
@@ -465,7 +465,7 @@ Request syncRequest = new Request.Builder()
     .post(syncBody)
     .build();
 
-// 2. Play Video Feed with HLS in ExoPlayer
+// 2. Play MP4 fallback; use item.hlsMasterUrl only when the feed returns it
 String streamUrl = "${currentHost}/uploads/sample_video_1.mp4";
 MediaItem mediaItem = MediaItem.fromUri(streamUrl);
 exoPlayer.setMediaItem(mediaItem);

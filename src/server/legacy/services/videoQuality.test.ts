@@ -9,6 +9,7 @@ import {
   buildAdaptiveStreamMeta,
   parseByteRange,
   normalizeStorageKey,
+  saveHlsVariantAssets,
 } from './videoQuality';
 
 it('advertises only saved separate quality files', () => {
@@ -21,6 +22,9 @@ it('advertises only saved separate quality files', () => {
   expect(result.qualityUrls['360p']).toBeUndefined();
   expect(result.qualityUrls['720p']).toBe('/api/v1/media/stream/video?quality=720p');
   expect(result.qualityUrls['260p']).toBe('/api/v1/media/stream/video?quality=260p');
+
+  const hlsOnly = buildQualityOptions('hls-only', '', 1920, 1080, {}, { '1080p': { playlist: 'hls/video/1080p/index.m3u8' } });
+  expect(hlsOnly.qualities.map(q => q.quality)).toEqual(['auto']);
 });
 
 it('normalizes requested quality aliases cleanly', () => {
@@ -53,6 +57,13 @@ it('builds HLS master.m3u8 from persisted qualities and enforces dataSaver & max
       '460p': 'qualities/vid_100_460p.mp4',
       '720p': 'qualities/vid_100_720p.mp4',
       '1080p': 'qualities/vid_100_1080p.mp4',
+    },
+    hlsFiles: {
+      '260p': { playlist: 'hls/vid_100/260p/index.m3u8', segments: ['hls/vid_100/260p/seg_0000.ts'] },
+      '360p': { playlist: 'hls/vid_100/360p/index.m3u8', segments: ['hls/vid_100/360p/seg_0000.ts'] },
+      '460p': { playlist: 'hls/vid_100/460p/index.m3u8', segments: ['hls/vid_100/460p/seg_0000.ts'] },
+      '720p': { playlist: 'hls/vid_100/720p/index.m3u8', segments: ['hls/vid_100/720p/seg_0000.ts'] },
+      '1080p': { playlist: 'hls/vid_100/1080p/index.m3u8', segments: ['hls/vid_100/1080p/seg_0000.ts'] },
     },
   };
 
@@ -119,7 +130,13 @@ it('falls back cleanly to original HD HLS playlist when variants are pending', (
     qualityFiles: {},
   };
 
-  const manifest = buildMasterM3u8({ item: pendingItem, baseUrl: 'https://masti.example' });
+  const missingManifest = buildMasterM3u8({ item: pendingItem, baseUrl: 'https://masti.example' });
+  expect(missingManifest).not.toContain('/original/index.m3u8');
+
+  const manifest = buildMasterM3u8({
+    item: { ...pendingItem, hlsFiles: { original: { playlist: 'hls/vid_orig/original/index.m3u8', segments: ['hls/vid_orig/original/seg_0000.ts'] } } },
+    baseUrl: 'https://masti.example',
+  });
   expect(manifest).toContain('NAME="original"');
   expect(manifest).toContain('https://masti.example/api/v1/hls/vid_orig/original/index.m3u8');
 });
@@ -158,10 +175,21 @@ it('builds adaptive stream metadata and validates byte-range & storage key helpe
     },
     'https://masti.example'
   );
-  expect(meta.hlsMasterUrl).toBe('https://masti.example/api/v1/hls/v99/master.m3u8');
+  expect(meta.hlsMasterUrl).toBeUndefined();
   expect(meta.dataSaverUrl).toBe('https://masti.example/api/v1/media/stream/v99?quality=360p');
   expect(meta.availableQualities).toEqual(['360p', '720p']);
-  expect(meta.adaptiveConfig.targetSegmentDuration).toBe(2);
+  expect(meta.adaptiveConfig).toBeUndefined();
+
+  const hlsMeta = buildAdaptiveStreamMeta(
+    {
+      id: 'v99',
+      qualityFiles: { '360p': 'q/360.mp4' },
+      hlsFiles: { '360p': { playlist: 'hls/v99/360p/index.m3u8', segments: ['hls/v99/360p/seg_0000.ts'] } },
+    },
+    'https://masti.example'
+  );
+  expect(hlsMeta.hlsMasterUrl).toBe('https://masti.example/api/v1/hls/v99/master.m3u8');
+  expect(hlsMeta.adaptiveConfig?.targetSegmentDuration).toBe(2);
 
   expect(parseByteRange('bytes=0-1023', 4096)).toEqual({ status: 206, start: 0, end: 1023 });
   expect(parseByteRange('bytes=5000-6000', 4096)).toEqual({ status: 416, start: 0, end: 0 });
@@ -169,4 +197,44 @@ it('builds adaptive stream metadata and validates byte-range & storage key helpe
 
   expect(normalizeStorageKey('hls/vid_1/720p/seg_0000.ts')).toBe('hls/vid_1/720p/seg_0000.ts');
   expect(normalizeStorageKey('../../etc/passwd')).toBeNull();
+});
+
+it('rejects HLS playlists that reference segments which were not uploaded', async () => {
+  const savedNames: string[] = [];
+  const save = async (name: string) => { savedNames.push(name); };
+  const item = { id: 'vid_hls', storedName: 'vid_hls.mp4' };
+  const result = await saveHlsVariantAssets(
+    item,
+    '360p',
+    '#EXTM3U\n#EXTINF:2.0,\nmissing.ts\n#EXT-X-ENDLIST',
+    [{ filename: 'seg_0000.ts', bytes: new Uint8Array([1]) }],
+    save
+  );
+
+  expect(result).toEqual({ ok: false, status: 400, error: 'HLS playlist references a segment that was not uploaded' });
+  expect(savedNames).toEqual([]);
+});
+
+it('stores a valid HLS playlist and only its uploaded segments', async () => {
+  const savedNames: string[] = [];
+  const result = await saveHlsVariantAssets(
+    { id: 'vid_hls_saved', storedName: 'vid_hls_saved.mp4' },
+    '360p',
+    '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2.0,\nseg_0000.m4s\n#EXT-X-ENDLIST',
+    [
+      { filename: 'init.mp4', bytes: new Uint8Array([1]) },
+      { filename: 'seg_0000.m4s', bytes: new Uint8Array([2]) },
+    ],
+    async name => { savedNames.push(name); },
+    { format: 'cmaf' }
+  );
+
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.error);
+  expect(result.hlsEntry.playlist).toBe('hls/vid_hls_saved/360p/index.m3u8');
+  expect(result.hlsEntry.segments).toEqual([
+    'hls/vid_hls_saved/360p/init.mp4',
+    'hls/vid_hls_saved/360p/seg_0000.m4s',
+  ]);
+  expect(savedNames).toHaveLength(3);
 });

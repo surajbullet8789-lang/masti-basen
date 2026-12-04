@@ -1,4 +1,5 @@
 # Tasks
+- [x] Restore the missing HLS route; browser uploads now save HLS with MP4 variants, and feeds, playback, and preloading expose HLS only when saved segments exist; route and fallback tests pass (18).
 - [x] Replace technical “no quality file” playback errors with clear Hindi wording; confirmed the 392×745 preview renders and the health endpoint responds.
 - [x] Show failed quality generation as incomplete and retry against the saved video without uploading a duplicate original.
 - [ ] Verify Masti Video uploads persist in Masti Base and return through the feed. Blocked: the connected Masti Video app and its upload flow are not available for end-to-end verification.

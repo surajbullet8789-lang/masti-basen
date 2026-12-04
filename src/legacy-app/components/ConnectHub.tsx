@@ -250,8 +250,8 @@ export const ConnectHub: React.FC = () => {
         • Supported "mode" tabs: "for_you" (default personalized TikTok ranking + guaranteed 0-follower discovery slots), "following" (creators the user follows), "latest" (chronological).
         • Every uploaded reel (even from a creator with 0 followers) enters MastiBase's cold-start discovery pool and reaches all audiences based on watch completion & engagement quality rate, while personalizing to what each viewer watches, likes, comments, saves, shares, and searches!
       - Map each item dynamically in your video list:
-        • HLS Adaptive Master Playlist (PRIMARY FOR EXPO VIDEO): item.hlsMasterUrl ("${currentBaseUrl}/api/v1/hls/:id/master.m3u8")
-        • HLS Data Saver Playlist (260p/360p cap): item.dataSaverUrl ("${currentBaseUrl}/api/v1/hls/:id/master.m3u8?dataSaver=1")
+        • HLS Adaptive Master Playlist (only when saved HLS segments exist): item.hlsMasterUrl ("${currentBaseUrl}/api/v1/hls/:id/master.m3u8")
+        • Data Saver URL: item.dataSaverUrl (saved low-resolution MP4 or HLS master when available)
         • Direct MP4 Fallback: item.videoUrl
         • Thumbnail/Preview: item.thumbnailUrl
         • Multi-Quality Video Streams (260p, 360p, 460p, 720p, 1080p, Auto):
@@ -260,7 +260,7 @@ export const ConnectHub: React.FC = () => {
           - "item.adaptiveConfig": { tiers: { slow: ['260p','360p'], normal: ['460p','720p'], fast: ['1080p'] }, targetSegmentDuration: 2, preloadNextBytes: 524288 }
           - "item.preloadHints": { nextVideoId, nextHlsMasterUrl, nextDataSaverUrl, nextThumbnailUrl, recommendedPreloadBytes }
           - Adaptive Rules (TikTok/Instagram Style):
-            1) Auto Quality (default): Play item.hlsMasterUrl (or item.dataSaverUrl when Data Saver is ON). Slow net -> 260p/360p, Normal -> 460p/720p, Fast -> 1080p Full HD automatically as network speed changes!
+            1) Auto Quality (default): Play item.hlsMasterUrl only when returned; otherwise use item.qualityUrls.auto or item.videoUrl. Data Saver may use item.dataSaverUrl.
             2) Manual Quality Selection: Only show persisted qualities in item.qualities. When picked, switch source and seekTo(currentPosition). Never serve Original when a manual resolution file isn't ready.
             3) Next-Video Pre-buffering: Prefetch item.preloadHints.nextHlsMasterUrl -> first 2s segment right after current reel starts playing (skip when Data Saver is ON).
         • Creator DP/Avatar & Profile: item.profile.avatarUrl, item.profile.name, item.profile.username, item.profile.id, item.profile.bio, item.profile.followersCount, item.profile.followingCount, item.profile.isVerified
@@ -309,12 +309,12 @@ export const ConnectHub: React.FC = () => {
         • Optional: "width", "height", "duration"
         Returns: { "success": true, "videoUrl": "...", "thumbnailUrl": "...", "width": number, "height": number, "sourceShortSide": number, "qualityStatus": "pending" | "ready", "qualities": [...], "qualityUrls": {...} }
       - Note on Quality Variants (260p, 360p, 460p, 720p, 1080p):
-        • MastiBase automatically probes video dimensions and queues any new video as "qualityStatus": "pending" so MastiBase Auto Quality Builder generates separate real MP4 files (260p, 360p, 460p, 720p, 1080p without upscaling).
-        • If your app pre-encodes MP4 variants on device, upload each MP4 to:
+        • Masti Base's browser Upload Hub creates and stores separate MP4 quality files and HLS segments. Direct API uploads must send real MP4 variants and their HLS files before those choices can be advertised.
+        • Upload each pre-encoded MP4 variant to:
           POST "${currentBaseUrl}/api/v1/media/:id/quality/:quality" (where :quality is 260p | 360p | 460p | 720p | 1080p, multipart field "file")
           and upload HLS playlists/segments to POST "${currentBaseUrl}/api/v1/media/:id/hls/:quality" (playlist + segment files),
           then finalize with POST "${currentBaseUrl}/api/v1/media/:id/quality-status" { "qualityStatus": "ready" }.
-        • Feed endpoints ONLY advertise saved real qualityFiles ("item.qualities", "item.qualityUrls", "item.hlsMasterUrl"). Always select "auto" when saved variants are still pending.
+        • Feed endpoints advertise only saved qualityFiles and only return item.hlsMasterUrl when its HLS playlists and segments are stored. Use MP4 fallback when HLS is absent.
         • Original HD file is preserved safely untouched in Supabase Storage.
 
    E. CREATOR WALLET, AD REVENUE & EARNINGS:
@@ -618,12 +618,10 @@ export async function prefetchNextReelHls(
   dataSaverEnabled: boolean
 ) {
   if (!nextItem?.id || dataSaverEnabled || prefetchedNextIds.has(nextItem.id)) return;
+  const masterUrl = nextItem.preloadHints?.nextHlsMasterUrl || nextItem.hlsMasterUrl;
+  if (!masterUrl) return;
   prefetchedNextIds.add(nextItem.id);
   try {
-    const masterUrl =
-      nextItem.preloadHints?.nextHlsMasterUrl ||
-      nextItem.hlsMasterUrl ||
-      \`\${MASTI_BASE_URL}/api/v1/hls/\${nextItem.id}/master.m3u8\`;
     const headers = { 'x-api-key': API_KEY };
     const masterRes = await fetch(masterUrl, { headers });
     if (!masterRes.ok) return;

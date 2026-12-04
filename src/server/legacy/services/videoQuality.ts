@@ -115,7 +115,7 @@ export function resolveVariantResolution(
 
 /**
  * Builds the complete list of video quality options with stream URLs and aliases
- * strictly from persisted qualityFiles or hlsFiles (never theoretical presets).
+ * strictly from persisted qualityFiles (never theoretical presets or HLS-only entries).
  */
 export function buildQualityOptions(
   mediaId: string,
@@ -123,10 +123,10 @@ export function buildQualityOptions(
   _originalWidth?: number,
   _originalHeight?: number,
   qualityFiles: Record<string, string> = {},
-  hlsFiles: Record<string, any> = {}
+  _hlsFiles: Record<string, any> = {}
 ): { qualities: VideoQualityOption[]; qualityUrls: Record<string, string> } {
   const qualities: VideoQualityOption[] = QUALITY_PRESETS.filter(
-    preset => Boolean(qualityFiles?.[preset.quality] || hlsFiles?.[preset.quality])
+    preset => Boolean(qualityFiles?.[preset.quality])
   ).map(preset => ({
     quality: preset.quality,
     label: preset.label,
@@ -158,27 +158,30 @@ export function buildQualityOptions(
 export function buildAdaptiveStreamMeta(item: Partial<MediaFile>, baseUrl: string) {
   const qualityFiles = item.qualityFiles || {};
   const hlsFiles = item.hlsFiles || {};
-  const persistedLevels = REAL_QUALITY_LEVELS.filter(q => Boolean(qualityFiles[q] || hlsFiles[q]));
+  const persistedLevels = REAL_QUALITY_LEVELS.filter(q => Boolean(qualityFiles[q]));
   const lowestPersisted = persistedLevels[0];
 
-  const hlsMasterUrl = `${baseUrl}/api/v1/hls/${item.id}/master.m3u8`;
-  const dataSaverMasterUrl = `${baseUrl}/api/v1/hls/${item.id}/master.m3u8?dataSaver=1`;
-  const dataSaverUrl = lowestPersisted
-    ? `${baseUrl}/api/v1/media/stream/${item.id}?quality=${lowestPersisted}`
-    : dataSaverMasterUrl;
+  const hasStoredHls = Boolean(
+    (hlsFiles.original?.playlist && hlsFiles.original?.segments?.length) ||
+    REAL_QUALITY_LEVELS.some(quality => qualityFiles[quality] && hlsFiles[quality]?.playlist && hlsFiles[quality]?.segments?.length)
+  );
+  const hlsMasterUrl = hasStoredHls ? `${baseUrl}/api/v1/hls/${item.id}/master.m3u8` : undefined;
+  const dataSaverMasterUrl = hasStoredHls ? `${baseUrl}/api/v1/hls/${item.id}/master.m3u8?dataSaver=1` : undefined;
 
   let originalUrl = item.fileUrl || '';
   if (originalUrl.startsWith('/') && baseUrl) {
     originalUrl = `${baseUrl}${originalUrl}`;
   }
+  const dataSaverUrl = lowestPersisted
+    ? `${baseUrl}/api/v1/media/stream/${item.id}?quality=${lowestPersisted}`
+    : dataSaverMasterUrl || originalUrl;
 
   return {
-    hlsUrl: hlsMasterUrl,
-    hlsMasterUrl,
+    ...(hlsMasterUrl ? { hlsUrl: hlsMasterUrl, hlsMasterUrl } : {}),
     dataSaverUrl,
     availableQualities: persistedLevels,
     qualitySizes: item.qualitySizes || {},
-    adaptiveConfig: {
+    ...(hlsMasterUrl && dataSaverMasterUrl ? { adaptiveConfig: {
       hlsMasterUrl,
       dataSaverMasterUrl,
       dataSaverStreamUrl: dataSaverUrl,
@@ -193,7 +196,7 @@ export function buildAdaptiveStreamMeta(item: Partial<MediaFile>, baseUrl: strin
       },
       storageCompatible: ['supabase', 'local'],
       expoSdk: 54,
-    },
+    } } : {}),
   };
 }
 
@@ -230,7 +233,7 @@ export function buildMasterM3u8(params: {
 
   // Persisted quality presets from highest to lowest
   let availablePresets = QUALITY_PRESETS.filter(
-    preset => Boolean(hlsFiles[preset.quality] || qualityFiles[preset.quality])
+    preset => Boolean(qualityFiles[preset.quality] && hlsFiles[preset.quality]?.playlist && hlsFiles[preset.quality]?.segments?.length)
   );
 
   // Enforce automatic network caps when explicit maxQuality isn't overriding
@@ -298,8 +301,8 @@ export function buildMasterM3u8(params: {
     lines.push(`${baseUrl}/api/v1/hls/${item.id}/${preset.quality}/index.m3u8`);
   }
 
-  // Fallback to Original HD HLS playlist if no transcoded variants exist yet
-  if (ordered.length === 0) {
+  // Use Original HD only when its own HLS playlist and segments were saved.
+  if (ordered.length === 0 && hlsFiles.original?.playlist && hlsFiles.original?.segments?.length) {
     const w = item.width && item.width > 0 ? item.width : 1280;
     const h = item.height && item.height > 0 ? item.height : 720;
     const origBandwidth = item.duration && item.duration > 0 && item.fileSize > 0
@@ -573,6 +576,33 @@ export async function saveHlsVariantAssets(
   }
   if (!segments || segments.length === 0) {
     return { ok: false, status: 400, error: 'HLS segments missing' };
+  }
+
+  const playlistReferences: string[] = [];
+  let hasMediaSegmentReference = false;
+  for (const rawLine of playlistText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#')) {
+      if (line.startsWith('#EXT-X-MAP:')) {
+        const mapUri = /\bURI="([^"]+)"/.exec(line)?.[1];
+        if (mapUri) playlistReferences.push(mapUri);
+      } else if (/\bURI=/i.test(line)) {
+        return { ok: false, status: 400, error: 'HLS playlist references an unsupported external asset' };
+      }
+      continue;
+    }
+    hasMediaSegmentReference = true;
+    playlistReferences.push(line);
+  }
+
+  const providedSegmentNames = new Set(segments.map(segment => path.posix.basename(segment.filename)));
+  const referencedSegmentNames = playlistReferences.map(uri => path.posix.basename(uri.split('?')[0].split('#')[0]));
+  if (
+    !hasMediaSegmentReference ||
+    referencedSegmentNames.some(name => !isSafeHlsSegmentFilename(name) || !providedSegmentNames.has(name))
+  ) {
+    return { ok: false, status: 400, error: 'HLS playlist references a segment that was not uploaded' };
   }
 
   const ext = path.extname(item.storedName || '');

@@ -185,4 +185,19 @@ describe('adaptiveStreaming helpers', () => {
     expect(res).toEqual({ status: 'prefetched_hls', bytesLoaded: 4 });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it('does not request an HLS playlist unless the video has a saved HLS URL', async () => {
+    const streamUrl = 'https://masti.example/api/v1/media/stream/next_mp4?quality=auto';
+    const fetchMock = vi.fn(async (_url: string) => new Response(new Uint8Array([1, 2, 3]), { status: 206 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await prebufferNextVideo(
+      { id: 'next_mp4', fileUrl: streamUrl },
+      { dataSaverEnabled: false }
+    );
+
+    expect(result.status).toBe('prefetched_range');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(streamUrl);
+  });
 });

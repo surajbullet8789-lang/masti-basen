@@ -311,32 +311,37 @@ export async function prebufferNextVideo(
   const signalInit: RequestInit = options.signal ? { signal: options.signal } : {};
 
   try {
-    const masterUrl = nextItem.hlsMasterUrl || nextItem.hlsUrl || buildHlsMasterStreamUrl(nextItem.id);
-    const masterRes = await fetch(masterUrl, signalInit);
-    if (masterRes.ok) {
-      const masterText = await masterRes.text();
-      const variantLines = masterText
-        .split(/\r?\n/)
-        .map(l => l.trim())
-        .filter(l => l && !l.startsWith('#'));
+    const directExternalHls = Boolean(
+      nextItem.fileUrl?.startsWith('http') && nextItem.fileUrl.toLowerCase().includes('.m3u8')
+    );
+    const masterUrl = nextItem.hlsMasterUrl || nextItem.hlsUrl || (directExternalHls ? nextItem.fileUrl : '');
+    if (masterUrl) {
+      const masterRes = await fetch(masterUrl, signalInit);
+      if (masterRes.ok) {
+        const masterText = await masterRes.text();
+        const variantLines = masterText
+          .split(/\r?\n/)
+          .map(l => l.trim())
+          .filter(l => l && !l.startsWith('#'));
 
-      const targetVariant = variantLines[variantLines.length - 1];
-      if (targetVariant) {
-        // Prefer lowest/medium variant URI so pre-buffer is super fast & lightweight
-        const variantRes = await fetch(targetVariant, signalInit);
-        if (variantRes.ok) {
-          const playlistText = await variantRes.text();
-          const segLines = playlistText
-            .split(/\r?\n/)
-            .map(l => l.trim())
-            .filter(l => l && !l.startsWith('#'));
+        const targetVariant = variantLines[variantLines.length - 1];
+        if (targetVariant) {
+          // Prefer the lowest saved variant so pre-buffering stays small.
+          const variantRes = await fetch(targetVariant, signalInit);
+          if (variantRes.ok) {
+            const playlistText = await variantRes.text();
+            const segLines = playlistText
+              .split(/\r?\n/)
+              .map(l => l.trim())
+              .filter(l => l && !l.startsWith('#'));
 
-          const firstSeg = segLines[0];
-          if (firstSeg) {
-            const firstSegRes = await fetch(firstSeg, signalInit);
-            if (firstSegRes.ok) {
-              const buf = await firstSegRes.arrayBuffer();
-              return { status: 'prefetched_hls', bytesLoaded: buf.byteLength };
+            const firstSeg = segLines[0];
+            if (firstSeg) {
+              const firstSegRes = await fetch(firstSeg, signalInit);
+              if (firstSegRes.ok) {
+                const buf = await firstSegRes.arrayBuffer();
+                return { status: 'prefetched_hls', bytesLoaded: buf.byteLength };
+              }
             }
           }
         }

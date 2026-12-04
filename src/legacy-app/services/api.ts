@@ -128,7 +128,7 @@ export const api = {
       throw new Error('Original video file khali ya available nahi hai.');
     }
     try {
-      const result = await encodeVideoQualities(original, async (quality, blob) => {
+      const saveQuality = async (quality: string, blob: Blob) => {
         const form = new FormData();
         form.append('file', blob, `${activeMedia.id}_${quality}.mp4`);
         const headers = getAuthHeaders();
@@ -136,7 +136,28 @@ export const api = {
         const response = await apiFetch(`/api/v1/media/${activeMedia.id}/quality/${quality}`, { method: 'POST', headers, body: form });
         const data = await parseSafeJson(response);
         if (!response.ok || !data.success) throw new Error(data.error || `${quality} save nahi hui.`);
-      }, onProgress, Object.keys(activeMedia.qualityFiles || {}));
+      };
+      const saveHls = async (quality: string, hls: { playlist: string; segments: Record<string, Uint8Array> }) => {
+        const form = new FormData();
+        form.append('playlist', hls.playlist);
+        for (const [filename, bytes] of Object.entries(hls.segments)) {
+          const type = filename.endsWith('.ts') ? 'video/mp2t' : filename.endsWith('.m4s') ? 'video/iso.segment' : 'video/mp4';
+          form.append('segments', new Blob([bytes], { type }), filename);
+        }
+        const headers = getAuthHeaders();
+        delete headers['Content-Type'];
+        const response = await apiFetch(`/api/v1/media/${activeMedia.id}/hls/${quality}`, { method: 'POST', headers, body: form });
+        const data = await parseSafeJson(response);
+        if (!response.ok || !data.success) throw new Error(data.error || `${quality} HLS stream save nahi hui.`);
+      };
+      const result = await encodeVideoQualities(
+        original,
+        saveQuality,
+        onProgress,
+        Object.keys(activeMedia.qualityFiles || {}),
+        saveHls,
+        Object.keys(activeMedia.hlsFiles || {})
+      );
       const response = await apiFetch(`/api/v1/media/${activeMedia.id}/quality-status`, {
         method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ status: 'ready', sourceShortSide: result.sourceShortSide }),
       });

@@ -4,6 +4,7 @@ import path from "node:path";
 import app from "./app";
 import { db } from "./db";
 import { createRes } from "./shims/express";
+import { normalizeStorageKey } from "./services/videoQuality";
 
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -176,6 +177,20 @@ export async function handleLegacy(request: Request): Promise<Response> {
         const safeName = path.basename(name);
         const ab = await file.arrayBuffer();
         fs.writeFileSync(path.join(LOCAL_UPLOADS_DIR, safeName), Buffer.from(ab));
+      },
+      _saveUploadBuffer: async (name: string, value: Uint8Array | Buffer | string, type: string) => {
+        const key = normalizeStorageKey(name);
+        if (!key || !useSupabase || !bucket) throw new Error("Cloud storage is not available for HLS assets");
+        const body = typeof value === "string" ? value : new Blob([new Uint8Array(value)], { type });
+        const { error } = await bucket.upload(key, body, { contentType: type, upsert: true });
+        if (error) throw new Error(`HLS asset upload failed: ${error.message}`);
+      },
+      _readUploadText: async (name: string) => {
+        const key = normalizeStorageKey(name);
+        if (!key || !useSupabase || !bucket) throw new Error("Cloud storage is not available for HLS assets");
+        const { data, error } = await bucket.download(key);
+        if (error || !data) throw new Error(error?.message || "HLS playlist not found");
+        return data.text();
       },
     };
     const res = createRes();

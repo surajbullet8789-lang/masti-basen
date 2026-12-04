@@ -177,36 +177,33 @@ export async function encodeVideoQualities(
   if (!eligible.length) throw new Error('Original video 260p se chhota hai; asli higher quality nahi ban sakti.');
   const completed = new Set<string>(existing);
   const completedHls = new Set<string>(existingHls);
-  const missing = eligible.filter(q => !completed.has(q));
-  if (!missing.length) {
+  const toProcess = eligible.filter(q => !completed.has(q) || Boolean(saveHls && !completedHls.has(q)));
+  if (!toProcess.length) {
     return { sourceShortSide: Math.min(width, height), qualities: eligible };
   }
 
   const handleVariantOutput = async (quality: RealQuality, blob: Blob) => {
-    await save(quality, blob);
-    completed.add(quality);
+    if (!completed.has(quality)) {
+      await save(quality, blob);
+      completed.add(quality);
+    }
     if (saveHls && !completedHls.has(quality)) {
-      try {
-        onProgress?.({ quality, percent: 95, stage: 'hls_packaging' });
-        const packaged = await packageMp4BlobToHls(blob);
-        await saveHls(quality, packaged);
-        completedHls.add(quality);
-      } catch {
-        // Server /api/v1/hls route handles audio-safe packaging or MP4 stream fallback
-      }
+      onProgress?.({ quality, percent: 95, stage: 'hls_packaging' });
+      const packaged = await packageMp4BlobToHls(blob);
+      await saveHls(quality, packaged);
+      completedHls.add(quality);
     }
   };
 
-  const firstMissing = missing[0];
+  const firstMissing = toProcess[0];
   const firstDimensions = firstMissing ? qualityDimensions(width, height, firstMissing) : null;
   if (firstDimensions && !(await canEncodeVideo('avc', firstDimensions))) {
     const { encodeWithWasm } = await import('./wasmVideoEncoding');
-    await encodeWithWasm(source, width, height, missing, handleVariantOutput, onProgress);
+    await encodeWithWasm(source, width, height, toProcess, handleVariantOutput, onProgress);
     return { sourceShortSide: Math.min(width, height), qualities: eligible };
   }
 
-  for (const quality of missing) {
-    if (completed.has(quality)) continue;
+  for (const quality of toProcess) {
     const dimensions = qualityDimensions(width, height, quality);
     if (!dimensions) continue;
     try {
@@ -249,7 +246,7 @@ export async function encodeVideoQualities(
         onProgress?.({ quality, percent: 100 });
       } finally { input.dispose(); }
     } catch {
-      const remaining = eligible.filter(q => !completed.has(q));
+      const remaining = eligible.filter(q => !completed.has(q) || Boolean(saveHls && !completedHls.has(q)));
       if (remaining.length > 0) {
         const { encodeWithWasm } = await import('./wasmVideoEncoding');
         await encodeWithWasm(source, width, height, remaining, async (q, blob) => {

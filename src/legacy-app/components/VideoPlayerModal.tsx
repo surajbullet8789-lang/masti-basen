@@ -238,12 +238,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     dataSaverEnabled,
     network: networkSnapshot,
   });
+  const hasDirectExternalHls = Boolean(
+    activeItem?.fileUrl?.startsWith('http') && activeItem.fileUrl.toLowerCase().includes('.m3u8')
+  );
+  const hasSavedHls = Boolean(activeItem?.hlsMasterUrl || activeItem?.hlsUrl);
 
-  // Explicit manual quality streams strictly the saved variant MP4; Auto prefers HLS ABR master.m3u8
+  // Auto uses HLS only when stored segments exist; otherwise it selects a saved MP4 stream.
   const useHlsEngine = Boolean(
     activeItem?.id &&
       selectedQuality === 'auto' &&
       !hlsFallbackMp4 &&
+      (hasSavedHls || hasDirectExternalHls) &&
       (Hls.isSupported() ||
         (typeof document !== 'undefined' &&
           Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))))
