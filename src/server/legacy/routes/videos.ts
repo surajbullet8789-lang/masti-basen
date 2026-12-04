@@ -6,7 +6,8 @@ import fs from '../shims/fs';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth, requireAdmin } from '../middleware/auth';
-import { buildQualityOptions, extractVideoMetadata, verifyAndSaveQualityMp4 } from '../services/videoQuality';
+import { buildQualityOptions, buildAdaptiveStreamMeta, extractVideoMetadata, verifyAndSaveQualityMp4, saveHlsVariantAssets } from '../services/videoQuality';
+import { validateRemoteMediaUrl } from '../services/urlSafety';
 import { updateOwnProfile } from '../services/profileSync';
 import type { FeedMode, WatchTelemetryInput } from '../services/recommendation';
 
@@ -80,15 +81,25 @@ const getActingUser = (req: AuthenticatedRequest) => {
       req.query?.userId ||
       req.query?.userEmail ||
       req.query?.email ||
-      req.headers['x-user-id']
+      req.headers['x-user-id'] ||
+      req.headers['x-user-email'] ||
+      req.body?.gmailAddress ||
+      req.body?.gmail
     ) as string | undefined;
 
-    if (suppliedActor || req.body?.userEmail || req.body?.email) {
-      const emailCandidate = req.body?.userEmail || req.body?.email || (suppliedActor && suppliedActor.includes('@') ? suppliedActor : undefined);
-      const ensured = db.resolveOrSyncActor({
+    if (suppliedActor || req.body?.userEmail || req.body?.email || req.headers['x-user-email']) {
+      const emailCandidate =
+        req.body?.userEmail ||
+        req.body?.email ||
+        (req.headers['x-user-email'] as string | undefined) ||
+        (suppliedActor && suppliedActor.includes('@') ? suppliedActor : undefined) ||
+        req.body?.gmailAddress ||
+        req.body?.gmail;
+      const existingById = suppliedActor ? db.findUserByIdentifier(String(suppliedActor)) : undefined;
+      const ensured = existingById || db.resolveOrSyncActor({
         userId: suppliedActor,
         firebaseUid: (req.body?.firebaseUid || req.body?.uid) as string | undefined,
-        userName: req.body?.userName || req.body?.name || (req.headers['x-user-name'] as string),
+        userName: req.body?.userName || req.body?.originalName || req.body?.accountHolderName || req.body?.name || (req.headers['x-user-name'] as string),
         userAvatar: req.body?.userAvatar || req.body?.avatarUrl,
         email: emailCandidate
       });
@@ -175,15 +186,60 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
     const singleFile = req.file as Express.Multer.File | undefined;
     const allFiles = singleFile ? [singleFile, ...rawFiles] : rawFiles;
 
-    if (allFiles.length === 0) {
+    const rawVideoUrlLink = (req.body.videoUrl || req.body.url || req.body.videoLink) as string | undefined;
+    if (allFiles.length === 0 && !rawVideoUrlLink) {
       return res.status(400).json({
         success: false,
-        error: 'No video file provided. Please upload a valid video file.'
+        error: 'No video file or video URL provided. Please upload a valid video file or link.'
       });
     }
 
     const user = getActingUser(req);
     const baseUrl = getBaseUrl(req);
+
+    if (allFiles.length === 0 && rawVideoUrlLink) {
+      const checked = validateRemoteMediaUrl(rawVideoUrlLink);
+      if (!checked.ok) {
+        return res.status(400).json({ success: false, error: checked.error });
+      }
+      const title = (typeof req.body.title === 'string' && req.body.title.trim()) || checked.filename.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ') || 'Imported Video';
+      const caption = (typeof req.body.caption === 'string' && req.body.caption.trim()) || (typeof req.body.description === 'string' ? req.body.description.trim() : '');
+      const posterUrl = typeof req.body.posterUrl === 'string' && /^https?:\/\//i.test(req.body.posterUrl.trim())
+        ? req.body.posterUrl.trim()
+        : (typeof req.body.thumbnailUrl === 'string' && /^https?:\/\//i.test(req.body.thumbnailUrl.trim()) ? req.body.thumbnailUrl.trim() : undefined);
+
+      const createdMedia = db.addMediaFile({
+        userId: user.id,
+        userEmail: user.email,
+        userName: user.name,
+        userAvatar: (user as any).avatarUrl,
+        originalName: checked.filename,
+        storedName: `external_${Date.now()}_${checked.filename}`,
+        mediaType: 'video',
+        mimeType: checked.mimeType,
+        fileSize: Number(req.body.fileSize) || 1024000,
+        fileUrl: checked.url,
+        videoUrl: checked.url,
+        posterUrl,
+        thumbnailUrl: posterUrl || checked.url,
+        title,
+        caption,
+        tags: ['mastivideo', 'short', 'url_import'],
+        folder: (req.body.folder as string) || (user.name ? user.name.trim().replace(/[/\\:*?"<>|]/g, '_') : 'Videos'),
+        viewsCount: 0,
+        likesCount: 0,
+        commentsCount: 0,
+        sharesCount: 0,
+        savesCount: 0
+      });
+      const adaptiveMeta = buildAdaptiveStreamMeta(createdMedia, baseUrl);
+      return res.status(201).json({
+        success: true,
+        message: 'Video URL published to MastiBase successfully',
+        data: { ...createdMedia, ...adaptiveMeta },
+        fileUrl: checked.url
+      });
+    }
     const videoFile = allFiles.find(f => f.mimetype.startsWith('video/') || f.originalname.match(/\.(mp4|webm|mov|mkv|avi|ogv)$/i)) || allFiles[0];
     const thumbFile = allFiles.find(f => f !== videoFile && f.mimetype.startsWith('image/'));
 
@@ -271,7 +327,8 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
       savesCount: 0
     });
 
-    const { qualities, qualityUrls } = buildQualityOptions(createdMedia.id, baseUrl, createdMedia.width, createdMedia.height, createdMedia.qualityFiles);
+    const { qualities, qualityUrls } = buildQualityOptions(createdMedia.id, baseUrl, createdMedia.width, createdMedia.height, createdMedia.qualityFiles, createdMedia.hlsFiles);
+    const adaptiveMeta = buildAdaptiveStreamMeta(createdMedia, baseUrl);
 
     return res.status(201).json({
       success: true,
@@ -292,6 +349,7 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
         qualityStatus: createdMedia.qualityStatus,
         qualities,
         qualityUrls,
+        ...adaptiveMeta,
         createdAt: createdMedia.createdAt,
         visibility: createdMedia.visibility,
         owner: {
@@ -324,7 +382,8 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const baseUrl = getBaseUrl(req);
 
     const enriched = items.map(item => {
-      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles);
+      const { qualities, qualityUrls } = buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles, item.hlsFiles);
+      const adaptiveMeta = buildAdaptiveStreamMeta(item, baseUrl);
       const counts = db.getMediaEngagementCounts(item.id);
       return {
         ...item,
@@ -333,7 +392,8 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
         videoUrl: item.fileUrl.startsWith('/') ? `${baseUrl}${item.fileUrl}` : item.fileUrl,
         thumbnailUrl: item.posterUrl ? (item.posterUrl.startsWith('/') ? `${baseUrl}${item.posterUrl}` : item.posterUrl) : item.fileUrl,
         qualities,
-        qualityUrls
+        qualityUrls,
+        ...adaptiveMeta,
       };
     });
 
@@ -357,7 +417,8 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     const creator = db.findUserByIdentifier(video.userId) || db.findUserByEmail(video.userEmail || '');
     const counts = db.getMediaEngagementCounts(video.id);
     const baseUrl = getBaseUrl(req);
-    const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, video.qualityFiles);
+    const { qualities, qualityUrls } = buildQualityOptions(video.id, baseUrl, video.width, video.height, video.qualityFiles, video.hlsFiles);
+    const adaptiveMeta = buildAdaptiveStreamMeta(video, baseUrl);
 
     return res.json({
       success: true,
@@ -368,6 +429,7 @@ router.get('/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
         thumbnailUrl: video.posterUrl ? (video.posterUrl.startsWith('/') ? `${baseUrl}${video.posterUrl}` : video.posterUrl) : video.fileUrl,
         qualities,
         qualityUrls,
+        ...adaptiveMeta,
         profile: {
           id: creator?.id || video.userId,
           firebaseUid: creator?.firebaseUid,
@@ -434,8 +496,69 @@ router.post('/:id/quality-status', authenticate, (req: AuthenticatedRequest, res
     sourceShortSide: Number(req.body?.sourceShortSide) || undefined
   } as any);
   const baseUrl = getBaseUrl(req);
-  const { qualities, qualityUrls } = buildQualityOptions(updated.id, baseUrl, updated.width, updated.height, updated.qualityFiles);
-  return res.json({ success: true, data: { ...updated, qualities, qualityUrls } });
+  const { qualities, qualityUrls } = buildQualityOptions(updated.id, baseUrl, updated.width, updated.height, updated.qualityFiles, updated.hlsFiles);
+  return res.json({ success: true, data: { ...updated, qualities, qualityUrls, ...buildAdaptiveStreamMeta(updated, baseUrl) } });
+});
+
+// POST /api/videos/:id/hls/:quality - Save HLS playlist & segments for a video quality variant
+router.post('/:id/hls/:quality', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const item = db.getMediaById(req.params.id);
+    if (!item || item.mediaType !== 'video') {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    const isAdmin = req.user?.role === 'admin';
+    if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Not allowed' });
+    }
+    const quality = req.params.quality;
+    const fd: FormData | undefined = (req as any)._formData;
+    let playlistText = typeof req.body?.playlist === 'string' ? req.body.playlist : '';
+    const segmentFiles: Array<{ filename: string; bytes: Uint8Array }> = [];
+
+    if (fd) {
+      for (const [field, value] of fd.entries()) {
+        if (typeof value === 'string') {
+          if (field === 'playlist' && !playlistText) playlistText = value;
+          continue;
+        }
+        const f = value as File;
+        const fname = path.posix.basename(f.name || field);
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (fname.endsWith('.m3u8') || field === 'playlist') {
+          if (!playlistText) playlistText = new TextDecoder().decode(bytes);
+        } else {
+          segmentFiles.push({ filename: fname, bytes });
+        }
+      }
+    }
+
+    const saved = await saveHlsVariantAssets(
+      item,
+      quality,
+      playlistText,
+      segmentFiles,
+      (req as any)._saveUploadBuffer,
+      {
+        bandwidth: req.body?.bandwidth ? Number(req.body.bandwidth) : undefined,
+        duration: req.body?.duration ? Number(req.body.duration) : undefined,
+      }
+    );
+    if (!saved.ok) {
+      return res.status(saved.status).json({ success: false, error: saved.error });
+    }
+
+    const latest = db.getMediaById(item.id) || item;
+    const updated = db.updateMediaFile(item.id, {
+      hlsFiles: { ...(latest.hlsFiles || {}), [quality]: saved.hlsEntry },
+      hlsStatus: 'ready',
+    } as any);
+    const baseUrl = getBaseUrl(req);
+    const { qualities, qualityUrls } = buildQualityOptions(updated.id, baseUrl, updated.width, updated.height, updated.qualityFiles, updated.hlsFiles);
+    return res.json({ success: true, data: { ...updated, qualities, qualityUrls, ...buildAdaptiveStreamMeta(updated, baseUrl) } });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to save HLS variant' });
+  }
 });
 
 // PUT /api/videos/:id - Update video details (Title, Caption, Hashtags, Soundtrack)
@@ -1138,31 +1261,102 @@ router.get('/social/monetization', authenticate, (req: AuthenticatedRequest, res
   }
 });
 
-router.post('/social/monetization/payout', authenticate, (req: AuthenticatedRequest, res: Response) => {
+router.get(['/social/monetization/payout-setup', '/social/monetization/setup'], authenticate, (req: AuthenticatedRequest, res: Response) => {
   try {
     const actor = getActingUser(req);
-    const { amount, method, accountInfo, accountHolderName, bankName, accountNumber, ifsc, upiId } = req.body;
-    if (!amount || (!accountInfo && !accountNumber && !upiId)) {
-      return res.status(400).json({ success: false, error: 'amount and account details (Account Number & IFSC or UPI ID) are required' });
+    const monetization = db.getMonetizationData(actor.id);
+    return res.json({
+      success: true,
+      userId: monetization.userId,
+      payoutSetupCompleted: monetization.payoutSetupCompleted,
+      payoutSetupUpdatedAt: monetization.payoutSetupUpdatedAt,
+      bankDetails: monetization.bankDetails,
+      payoutSetup: monetization.bankDetails,
+      data: monetization,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+const handleVideoPayoutSetup = (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const actor = getActingUser(req);
+    const updated = db.savePayoutSetup(actor.id, req.body || {});
+    return res.json({
+      success: true,
+      message: 'Payout setup & KYC details saved permanently!',
+      userId: updated.userId,
+      payoutSetupCompleted: updated.payoutSetupCompleted,
+      payoutSetupUpdatedAt: updated.payoutSetupUpdatedAt,
+      bankDetails: updated.bankDetails,
+      payoutSetup: updated.bankDetails,
+      data: updated,
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || 'Failed to save payout setup');
+    return res.status(/pan|required|valid|invalid/i.test(msg) ? 400 : 500).json({ success: false, error: msg });
+  }
+};
+
+router.post(['/social/monetization/payout-setup', '/social/monetization/setup'], authenticate, handleVideoPayoutSetup);
+router.put(['/social/monetization/payout-setup', '/social/monetization/setup'], authenticate, handleVideoPayoutSetup);
+
+router.post(['/social/monetization/payout', '/social/monetization/withdraw'], authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const actor = getActingUser(req);
+    const body = req.body || {};
+    const { amount, method, accountInfo } = body;
+    const kyc = db.extractPayoutKycFields(body);
+
+    if (kyc.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(kyc.panNumber)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Valid 10-character PAN Card Number dalein (e.g. ABCDE1234F).'
+      });
     }
 
-    const cleanMethod = (method === 'bank' || method === 'bank_transfer') ? 'bank_transfer' : 'upi';
+    const existingMonetization = db.getMonetizationData(actor.id);
+    const savedBank = existingMonetization.bankDetails || {};
+    const effectiveAccountNumber = kyc.accountNumber || savedBank.accountNumber;
+    const effectiveUpiId = kyc.upiId || kyc.phonepeUpiId || savedBank.phonepeUpiId || savedBank.upiId;
+    const cleanAccountInfo = typeof accountInfo === 'string' ? accountInfo : (typeof accountInfo === 'object' && accountInfo ? JSON.stringify(accountInfo) : '');
+
+    if (!amount || Number(amount) <= 0 || (!cleanAccountInfo.trim() && !effectiveAccountNumber && !effectiveUpiId)) {
+      return res.status(400).json({ success: false, error: 'amount and account details (Bank Account & IFSC or PhonePe/UPI ID) are required' });
+    }
+
+    const rawMethod = String(method || body.payoutMethod || '').trim().toLowerCase();
+    const cleanMethod = (rawMethod === 'bank' || rawMethod === 'bank_transfer')
+      ? 'bank_transfer'
+      : (rawMethod === 'phonepe' ? 'phonepe' : (rawMethod === 'paytm' ? 'paytm' : 'upi'));
+
     const payout = db.requestPayout(
       actor.id,
       Number(amount),
-      cleanMethod,
-      typeof accountInfo === 'string' ? accountInfo : '',
+      cleanMethod as any,
+      cleanAccountInfo,
       {
-        accountHolderName: accountHolderName ? String(accountHolderName).trim() : actor.name,
-        bankName: bankName ? String(bankName).trim() : undefined,
-        accountNumber: accountNumber ? String(accountNumber).trim() : undefined,
-        ifsc: ifsc ? String(ifsc).trim().toUpperCase() : undefined,
-        upiId: upiId ? String(upiId).trim() : undefined,
+        ...kyc,
+        originalName: kyc.originalName || savedBank.originalName || actor.name,
+        accountHolderName: kyc.accountHolderName || kyc.originalName || savedBank.accountHolderName || savedBank.originalName || actor.name,
+        userName: (body.userName || actor.name) as string | undefined,
+        userAvatar: (body.userAvatar || body.avatarUrl || (actor as any).avatarUrl) as string | undefined,
       }
     );
-    return res.status(201).json({ success: true, message: 'Payout requested successfully', data: payout });
+    const updatedMonetization = db.getMonetizationData(actor.id);
+    return res.status(201).json({
+      success: true,
+      message: 'Payout requested successfully',
+      walletBalance: updatedMonetization.walletBalance,
+      bankDetails: updatedMonetization.bankDetails,
+      payout,
+      data: payout,
+      monetization: updatedMonetization
+    });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
+    const msg = String(err?.message || 'Failed to process payout');
+    return res.status(/minimum|insufficient|disabled|pan|required|valid/i.test(msg) ? 400 : 500).json({ success: false, error: msg });
   }
 });
 

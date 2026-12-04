@@ -7,7 +7,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { AuthenticatedRequest, authenticate, optionalAuth } from '../middleware/auth';
 import { MediaType } from '@/legacy-app/types';
-import { buildQualityOptions, extractVideoMetadata, normalizeQuality, verifyAndSaveQualityMp4 } from '../services/videoQuality';
+import { buildQualityOptions, buildAdaptiveStreamMeta, extractVideoMetadata, normalizeQuality, verifyAndSaveQualityMp4, saveHlsVariantAssets } from '../services/videoQuality';
+import { validateRemoteMediaUrl } from '../services/urlSafety';
 
 const router = Router();
 const UPLOADS_DIR = path.resolve('/', 'uploads');
@@ -85,8 +86,12 @@ const enrichMediaItem = (item: any, req: any) => {
   const displayTitle = item.title || item.originalName;
 
   const qualityInfo = item.mediaType === 'video'
-    ? buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles)
+    ? buildQualityOptions(item.id, baseUrl, item.width, item.height, item.qualityFiles, item.hlsFiles)
     : { qualities: undefined, qualityUrls: undefined };
+
+  const adaptiveMeta = item.mediaType === 'video'
+    ? buildAdaptiveStreamMeta(item, baseUrl)
+    : {};
 
   const counts = db.getMediaEngagementCounts(item.id);
 
@@ -98,10 +103,9 @@ const enrichMediaItem = (item: any, req: any) => {
     fileUrl: fullUrl,
     videoUrl: item.mediaType === 'video' ? fullUrl : undefined,
     streamUrl: fullUrl,
-    hlsUrl: item.mediaType === 'video' ? `${baseUrl}/api/v1/hls/${item.id}/master.m3u8` : undefined,
+    ...adaptiveMeta,
     qualities: qualityInfo.qualities,
     qualityUrls: qualityInfo.qualityUrls,
-    availableQualities: item.mediaType === 'video' ? Object.keys(item.qualityFiles || {}) : undefined,
     title: displayTitle,
     name: displayTitle,
     thumbnailUrl: item.posterUrl ? (item.posterUrl.startsWith('/') ? `${baseUrl}${item.posterUrl}` : item.posterUrl) : fullUrl
@@ -154,34 +158,107 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
       });
     }
 
-    // If videoUrlLink is provided without file, create virtual file record from URL
+    // If videoUrlLink is provided without file, validate URL (SSRF-safe) and create media record
     if (allFiles.length === 0 && videoUrlLink) {
-      const title = req.body.title || 'Imported Video Ad';
-      const caption = req.body.caption || '#Sponsored #Ad';
+      const checked = validateRemoteMediaUrl(videoUrlLink);
+      if (!checked.ok) {
+        return res.status(400).json({
+          success: false,
+          error: checked.error
+        });
+      }
+
+      const rawTitle = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+      const rawCaption = typeof req.body.caption === 'string' ? req.body.caption.trim() : (typeof req.body.description === 'string' ? req.body.description.trim() : '');
+      const title = rawTitle || checked.filename.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ') || 'Imported Video';
+      const caption = rawCaption;
+
+      const incomingUserFolder = (userName && userName.trim())
+        ? userName.trim().replace(/[\/\\:*?"<>|]/g, '_')
+        : (userEmail ? userEmail.split('@')[0].replace(/[\/\\:*?"<>|]/g, '_') : 'General');
+      const targetFolder = (typeof req.body.folder === 'string' && req.body.folder.trim()) ? req.body.folder.trim() : incomingUserFolder;
+
+      const combinedText = `${title} ${caption}`;
+      const itemHashtags = (combinedText.match(/#[a-zA-Z0-9_\u0900-\u097F]+/g) || []).map(t => t.replace('#', '').trim());
+      const itemMentions = (combinedText.match(/@[a-zA-Z0-9_.]+/g) || []).map(m => m.replace('@', '').trim());
+
+      let parsedUrlTags: string[] = [];
+      if (typeof req.body.tags === 'string') {
+        parsedUrlTags = req.body.tags.split(',').map((t: string) => t.trim().toLowerCase()).filter(Boolean);
+      } else if (Array.isArray(req.body.tags)) {
+        parsedUrlTags = req.body.tags.map((t: any) => String(t).trim().toLowerCase()).filter(Boolean);
+      }
+      const itemTags = Array.from(new Set([...parsedUrlTags, ...itemHashtags.map(h => h.toLowerCase()), 'video', 'url_import']));
+
+      const rawSoundtrackTitle = typeof req.body.soundtrackTitle === 'string' ? req.body.soundtrackTitle.trim() : '';
+      const rawAudioUrl = typeof req.body.audioUrl === 'string' ? req.body.audioUrl.trim() : '';
+      const safeAudioUrl = rawAudioUrl && (rawAudioUrl.startsWith('/') || /^https?:\/\//i.test(rawAudioUrl)) ? rawAudioUrl : undefined;
+      const musicObj = (rawSoundtrackTitle || safeAudioUrl)
+        ? { title: rawSoundtrackTitle || 'Original Sound', artist: userName || 'Creator', url: safeAudioUrl }
+        : undefined;
+
+      const rawPoster = typeof req.body.posterUrl === 'string'
+        ? req.body.posterUrl.trim()
+        : (typeof req.body.thumbnailUrl === 'string' ? req.body.thumbnailUrl.trim() : '');
+      const safePosterUrl = rawPoster && (rawPoster.startsWith('/') || /^https?:\/\//i.test(rawPoster)) ? rawPoster : undefined;
+
+      let probedSize = Number(req.body.fileSize) || 0;
+      let probedMime = checked.mimeType;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 2500);
+        const headRes = await fetch(checked.url, { method: 'HEAD', redirect: 'manual', signal: ctrl.signal }).finally(() => clearTimeout(timer));
+        if (headRes.ok) {
+          const cl = Number(headRes.headers.get('content-length') || 0);
+          if (Number.isFinite(cl) && cl > 0) probedSize = cl;
+          const ct = headRes.headers.get('content-type') || '';
+          if (ct.startsWith('video/') || ct.includes('mpegurl')) {
+            probedMime = ct.split(';')[0].trim();
+          }
+        }
+      } catch {
+        // Ignore remote HEAD restrictions; URL record still imports cleanly
+      }
+
+      const duration = req.body.duration ? parseFloat(req.body.duration) : undefined;
+      const width = req.body.width ? parseInt(req.body.width, 10) : undefined;
+      const height = req.body.height ? parseInt(req.body.height, 10) : undefined;
+
       const created = db.addMediaFile({
         userId,
         userEmail,
         userName,
         userAvatar,
-        originalName: 'external_video.mp4',
-        storedName: 'external_' + Date.now() + '.mp4',
+        originalName: checked.filename,
+        storedName: `external_${Date.now()}_${checked.filename}`,
         mediaType: 'video',
-        mimeType: 'video/mp4',
-        fileSize: 1024000,
-        fileUrl: videoUrlLink,
-        videoUrl: videoUrlLink,
-        thumbnailUrl: req.body.thumbnailUrl || videoUrlLink,
+        mimeType: probedMime,
+        fileSize: probedSize || 1024000,
+        fileUrl: checked.url,
+        videoUrl: checked.url,
+        posterUrl: safePosterUrl,
+        thumbnailUrl: safePosterUrl || checked.url,
         title,
         caption,
-        tags: ['video', 'sponsored', 'ad', 'import'],
-        folder: userName
+        hashtags: itemHashtags,
+        mentions: itemMentions,
+        music: musicObj,
+        soundtrackTitle: musicObj?.title,
+        audioUrl: musicObj?.url,
+        duration: duration && Number.isFinite(duration) ? duration : undefined,
+        width: width && Number.isFinite(width) ? width : undefined,
+        height: height && Number.isFinite(height) ? height : undefined,
+        sourceShortSide: width && height ? Math.min(width, height) : undefined,
+        tags: itemTags,
+        folder: targetFolder
       });
       const enriched = enrichMediaItem(created, req);
       return res.status(201).json({
         success: true,
-        message: 'Video link imported successfully as sponsored ad',
+        message: 'Video URL uploaded successfully',
         data: enriched,
-        fileUrl: videoUrlLink
+        url: enriched.fileUrl,
+        fileUrl: enriched.fileUrl
       });
     }
 
@@ -647,6 +724,66 @@ router.post('/:id/quality-status', authenticate, (req: AuthenticatedRequest, res
     sourceShortSide: Number(req.body?.sourceShortSide) || undefined
   } as any);
   return res.json({ success: true, data: enrichMediaItem(updated, req) });
+});
+
+// 4.4 Save HLS media playlist (.m3u8) + 2s segments (.ts / .m4s / init.mp4) for a quality variant
+router.post('/:id/hls/:quality', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const item = db.getMediaById(req.params.id);
+    if (!item || item.mediaType !== 'video') {
+      return res.status(404).json({ success: false, error: 'Video not found' });
+    }
+    const isAdmin = req.user?.role === 'admin';
+    if (!req.user || (!isAdmin && item.userId !== req.user.id)) {
+      return res.status(403).json({ success: false, error: 'Not allowed' });
+    }
+
+    const quality = req.params.quality;
+    const fd: FormData | undefined = (req as any)._formData;
+    let playlistText = typeof req.body?.playlist === 'string' ? req.body.playlist : '';
+    const segmentFiles: Array<{ filename: string; bytes: Uint8Array }> = [];
+
+    if (fd) {
+      for (const [field, value] of fd.entries()) {
+        if (typeof value === 'string') {
+          if (field === 'playlist' && !playlistText) playlistText = value;
+          continue;
+        }
+        const f = value as File;
+        const fname = path.posix.basename(f.name || field);
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (fname.endsWith('.m3u8') || field === 'playlist') {
+          if (!playlistText) playlistText = new TextDecoder().decode(bytes);
+        } else {
+          segmentFiles.push({ filename: fname, bytes });
+        }
+      }
+    }
+
+    const saved = await saveHlsVariantAssets(
+      item,
+      quality,
+      playlistText,
+      segmentFiles,
+      (req as any)._saveUploadBuffer,
+      {
+        bandwidth: req.body?.bandwidth ? Number(req.body.bandwidth) : undefined,
+        duration: req.body?.duration ? Number(req.body.duration) : undefined,
+      }
+    );
+    if (!saved.ok) {
+      return res.status(saved.status).json({ success: false, error: saved.error });
+    }
+
+    const latest = db.getMediaById(item.id) || item;
+    const updated = db.updateMediaFile(item.id, {
+      hlsFiles: { ...(latest.hlsFiles || {}), [quality]: saved.hlsEntry },
+      hlsStatus: 'ready',
+    } as any);
+    return res.json({ success: true, data: enrichMediaItem(updated, req) });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to save HLS variant' });
+  }
 });
 
 // 5. Update Media Metadata (Title, Caption, Music/Audio, Tags, Folder, User details)
