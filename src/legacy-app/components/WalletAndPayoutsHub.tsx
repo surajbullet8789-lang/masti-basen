@@ -142,15 +142,15 @@ export const WalletAndPayoutsHub: React.FC = () => {
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                  <span>{isAdmin ? 'Live Wallet & Payouts Hub' : 'My Wallet & Earnings'}</span>
+                  <span>{isAdmin ? 'Total Earnings & Payouts Hub' : 'My Total Earnings & Payouts'}</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500 text-slate-950 font-extrabold uppercase">
                     {isAdmin ? 'Monetized Only' : 'Personal Account'}
                   </span>
                 </h1>
                 <p className="text-xs text-slate-300">
                   {isAdmin
-                    ? 'Sirf wahi accounts dikhte hain jinka Masti Video App par Monetization ENABLE hai'
-                    : 'Yahan sirf aapke apne account ka wallet balance aur withdrawal history dikhta hai'}
+                    ? 'Har monetize creator ki Masti Video App earning unke same User ID ke Total Earnings mein add hoti hai'
+                    : 'Yahan sirf aapke apne User ID ki Total Earnings aur withdrawal history dikhti hai'}
                 </p>
               </div>
             </div>
@@ -163,7 +163,7 @@ export const WalletAndPayoutsHub: React.FC = () => {
               className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
             >
               <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{isAdmin ? 'Refresh All Wallets' : 'Refresh My Wallet'}</span>
+              <span>{isAdmin ? 'Refresh All Earnings' : 'Refresh My Earnings'}</span>
             </button>
           </div>
         </div>
@@ -172,12 +172,12 @@ export const WalletAndPayoutsHub: React.FC = () => {
         <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-emerald-500/20 text-xs text-slate-300 space-y-2">
           <div className="flex items-center gap-2 font-bold text-emerald-300">
             <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{isAdmin ? 'Bilkul Real-Time Live Sync (Sirf Monetize Enabled Accounts)' : 'Private & Secure Creator Wallet'}</span>
+            <span>{isAdmin ? 'Per-User Total Earnings Sync (Masti Video App User ID Match)' : 'Private & Secure Creator Earnings'}</span>
           </div>
           <p className="text-[11px] leading-relaxed text-slate-300">
             {isAdmin
-              ? <>Yahan sirf unhi creators ka account dikhta hai jinka <strong>Masti Video App par Monetization ON (Active)</strong> hai. Jitna balance app par creator ke wallet me hoga, wahi live balance yahan dikhega.</>
-              : 'Aapka wallet data sirf aapke login account se linked hai. Kisi aur user ya admin ka data yahan access nahi kiya ja sakta.'}
+              ? <>Yahan har creator ki alag-alag earning unke <strong>Masti Video App User ID</strong> ke hisaab se seedha unki <strong>Total Earnings</strong> mein add hokar dikhti hai.</>
+              : 'Aapki Total Earnings sirf aapke login User ID se linked hai. Kisi aur user ka data yahan access nahi kiya ja sakta.'}
           </p>
         </div>
       </div>
@@ -210,7 +210,7 @@ export const WalletAndPayoutsHub: React.FC = () => {
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
             {filteredUsers.map((u) => {
               const isSelected = u.id === selectedUserId;
-              const balance = u.monetization?.walletBalance ?? 0;
+              const earningsTotal = u.monetization?.totalEarnings ?? 0;
               const isMonetized = isUserMonetized(u);
 
               return (
@@ -234,7 +234,7 @@ export const WalletAndPayoutsHub: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-1 text-[10px] font-mono text-emerald-400">
                       <IndianRupee className="w-2.5 h-2.5" />
-                      <span>₹{balance.toFixed(2)}</span>
+                      <span>₹{earningsTotal.toFixed(2)}</span>
                     </div>
                   </div>
                 </button>

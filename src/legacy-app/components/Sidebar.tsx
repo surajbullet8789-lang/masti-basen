@@ -20,10 +20,11 @@ import {
   LogIn,
   LogOut,
   Key,
-  CheckCircle2
+  CheckCircle2,
+  Sliders
 } from 'lucide-react';
 
-export type ActiveTab = 'overview' | 'connect' | 'library' | 'upload' | 'social' | 'wallet' | 'account' | 'payouts' | 'admin' | 'easyconnect' | 'api';
+export type ActiveTab = 'overview' | 'connect' | 'library' | 'upload' | 'social' | 'monetize' | 'wallet' | 'account' | 'payouts' | 'admob' | 'admin' | 'easyconnect' | 'api';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -80,6 +81,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       tag: 'Firebase Auth'
     },
     {
+      id: 'monetize' as ActiveTab,
+      label: 'Monetize Tool',
+      icon: IndianRupee,
+      tag: 'Creator Hub'
+    },
+    {
       id: 'wallet' as ActiveTab,
       label: 'My Wallet & Payouts',
       icon: IndianRupee,
@@ -90,6 +97,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Withdrawal Request',
       icon: IndianRupee,
       tag: 'Payouts'
+    },
+    {
+      id: 'admob' as ActiveTab,
+      label: 'AdMob Tool',
+      icon: Sliders,
+      tag: 'Ads Engine'
     }
   ];
 

@@ -254,13 +254,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))))
   );
 
+  const lockedAutoMp4Ref = useRef<{ key: string; quality: string }>({ key: '', quality: 'auto' });
+  const mp4LockKey = `${activeItem?.id || ''}:${dataSaverEnabled ? '1' : '0'}:${availablePersistedQualities.join(',')}`;
+  if (lockedAutoMp4Ref.current.key !== mp4LockKey) {
+    lockedAutoMp4Ref.current = { key: mp4LockKey, quality: autoTargetQuality };
+  }
+  const stableAutoMp4Quality = lockedAutoMp4Ref.current.quality;
+
   const activeMp4Url = activeItem
     ? (() => {
         if (selectedQuality !== 'auto') {
           return activeItem.qualityUrls?.[selectedQuality] || '';
         }
-        if (autoTargetQuality !== 'auto' && activeItem.qualityUrls?.[autoTargetQuality]) {
-          return activeItem.qualityUrls[autoTargetQuality];
+        if (stableAutoMp4Quality !== 'auto' && activeItem.qualityUrls?.[stableAutoMp4Quality]) {
+          return activeItem.qualityUrls[stableAutoMp4Quality];
         }
         if (activeItem.storedName?.startsWith('external_') && activeItem.fileUrl?.startsWith('http')) {
           return activeItem.fileUrl;
@@ -348,10 +355,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const hls = new Hls({
         enableWorker: false,
         lowLatencyMode: false,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 20,
-        maxBufferSize: 20 * 1000 * 1000,
+        maxBufferLength: 16,
+        maxMaxBufferLength: 32,
+        backBufferLength: 10,
+        maxBufferSize: 30 * 1000 * 1000,
         startLevel: -1,
+        startFragPrefetch: true,
+        fragLoadingMaxRetry: 4,
+        manifestLoadingMaxRetry: 3,
+        nudgeMaxRetry: 5,
         capLevelToPlayerSize: false,
         abrEwmaDefaultEstimate: Math.max(350_000, Math.round(networkSnapshot.downlinkMbps * 1_000_000)),
         abrBandWidthFactor: 0.9,
