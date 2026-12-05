@@ -148,6 +148,9 @@ export interface MediaFile {
     };
   };
   sourceShortSide?: number;
+  isOriginal?: boolean;
+  isRepost?: boolean;
+  repostedFromId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -371,6 +374,87 @@ export interface TransactionHistoryEntry {
   immutable: true;
 }
 
+export type ChallengeStatus = 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'expired';
+
+export type ChallengeTargetMode = 'all' | 'single';
+
+export interface ChallengeVideoProgress {
+  mediaId: string;
+  title: string;
+  thumbnailUrl?: string;
+  uploadedAt: string;
+  validViews: number;
+  requiredViews: number;
+  meetsViewsTarget: boolean;
+}
+
+export interface CreatorChallenge {
+  id: string;
+  challengeName: string;
+  targetMode: ChallengeTargetMode;
+  targetUserId?: string;
+  targetUserName?: string;
+  originalVideosTarget: number;
+  viewsPerVideoTarget: number;
+  totalViewsTarget: number;
+  startDate: string;
+  startTime: string;
+  expiryDate: string;
+  expiryTime: string;
+  startsAt: string;
+  expiresAt: string;
+  bonusAmount: number;
+  status: ChallengeStatus;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatorChallengeProgress {
+  id: string;
+  challengeId: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  userAvatar?: string;
+  originalVideosCount: number;
+  qualifyingVideosCount: number;
+  totalValidViews: number;
+  isEligible: boolean;
+  bonusCredited: boolean;
+  creditedAmount: number;
+  creditedAt?: string;
+  walletTransactionId?: string;
+  videoBreakdown: ChallengeVideoProgress[];
+  updatedAt: string;
+}
+
+export interface ChallengeViewEvent {
+  id: string;
+  mediaId: string;
+  creatorId: string;
+  viewerId?: string;
+  isOriginal: boolean;
+  viewedAt: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  userId: string;
+  title: string;
+  description?: string;
+  transactionType: 'creator_challenge_bonus' | 'payout_withdrawal' | 'view_earning' | 'manual_adjustment';
+  direction: 'credit' | 'debit';
+  amount: number;
+  currency: string;
+  referenceType: string;
+  referenceId: string;
+  challengeId?: string;
+  challengeName?: string;
+  status: 'pending' | 'completed' | 'rejected';
+  createdAt: string;
+}
+
 export interface MonetizationData {
   userId: string;
   userName?: string;
@@ -384,8 +468,11 @@ export interface MonetizationData {
   hasWalletOverride?: boolean;
   hasEarningsOverride?: boolean;
   estimatedMonthlyRevenue: number;
-  rpm: number; // Revenue per 1k views (₹15 - ₹45)
+  rpm: number; // Revenue per 1k views
   cpm: number;
+  rewardViewsTarget?: number; // e.g. 1000 views
+  rewardAmount?: number; // e.g. ₹10 for rewardViewsTarget views
+  perViewEarning?: number; // exact ₹ per valid view = rewardAmount / rewardViewsTarget
   totalViews: number;
   monetizedViews: number;
   currency: 'INR' | 'USD';
@@ -393,6 +480,7 @@ export interface MonetizationData {
   payoutSetupUpdatedAt?: string;
   bankDetails?: PayoutBankKycDetails;
   payouts: PayoutTransaction[];
+  walletTransactions?: WalletTransaction[];
 }
 
 export interface CreatorProfileItem {
@@ -562,6 +650,8 @@ export interface AdMobConfig {
   isMaintenanceMode?: boolean;
   minWithdrawalAmount?: number;
   earningRatePer1000Views?: number;
+  rewardViewsTarget?: number;
+  rewardAmount?: number;
   announcementText?: string;
   isUploadAllowed?: boolean;
   appVersion?: string;
