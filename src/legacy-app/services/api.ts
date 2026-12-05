@@ -743,6 +743,8 @@ export const api = {
     totalEarnings?: number;
     rpm?: number;
     cpm?: number;
+    rewardViewsTarget?: number;
+    rewardAmount?: number;
     upiId?: string;
     accountHolderName?: string;
     note?: string;
@@ -754,6 +756,27 @@ export const api = {
         ...getAuthHeaders()
       },
       body: JSON.stringify(data)
+    });
+    return parseSafeJson(res);
+  },
+
+  bulkUpdateMonetization: async (payload: {
+    userIds?: string[];
+    applyToAll?: boolean;
+    applyGlobalDefault?: boolean;
+    isEnabled?: boolean;
+    monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
+    rewardViewsTarget?: number;
+    rewardAmount?: number;
+    rpm?: number;
+  }) => {
+    const res = await apiFetch('/api/admin/users/bulk-monetization', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
     });
     return parseSafeJson(res);
   },
@@ -1010,6 +1033,97 @@ export const api = {
   deletePayoutRequest: async (id: string) => {
     const res = await apiFetch(`/api/admin/payouts/${id}`, {
       method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  // Creator Challenge & Extra Bonus APIs
+  getAdminChallenges: async () => {
+    const res = await apiFetch('/api/v1/challenges/admin', {
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  createChallenge: async (payload: {
+    challengeName: string;
+    targetMode: 'all' | 'single';
+    targetUserId?: string;
+    originalVideosTarget: number;
+    viewsPerVideoTarget: number;
+    totalViewsTarget: number;
+    startDate: string;
+    startTime: string;
+    expiryDate: string;
+    expiryTime: string;
+    startsAt?: string;
+    expiresAt?: string;
+    bonusAmount: number;
+    status: string;
+  }) => {
+    const res = await apiFetch('/api/v1/challenges', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
+  },
+
+  updateChallenge: async (id: string, payload: Record<string, any>) => {
+    const res = await apiFetch(`/api/v1/challenges/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify(payload)
+    });
+    return parseSafeJson(res);
+  },
+
+  updateChallengeStatus: async (id: string, status: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'expired') => {
+    const res = await apiFetch(`/api/v1/challenges/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ status })
+    });
+    return parseSafeJson(res);
+  },
+
+  getChallengeProgress: async (id: string) => {
+    const res = await apiFetch(`/api/v1/challenges/admin/${encodeURIComponent(id)}/progress`, {
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  getMyChallenges: async () => {
+    const res = await apiFetch('/api/v1/challenges/my', {
+      headers: getAuthHeaders()
+    });
+    return parseSafeJson(res);
+  },
+
+  verifyMyChallenge: async (id: string) => {
+    const res = await apiFetch(`/api/v1/challenges/${encodeURIComponent(id)}/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      }
+    });
+    return parseSafeJson(res);
+  },
+
+  getMyWalletTransactions: async () => {
+    const res = await apiFetch('/api/v1/challenges/wallet/transactions', {
       headers: getAuthHeaders()
     });
     return parseSafeJson(res);
