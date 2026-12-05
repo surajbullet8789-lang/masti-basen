@@ -1012,6 +1012,7 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], opt
     const targetId = resolveCanonicalUserId(identifier);
     const isOwner =
       req.user.id === targetId ||
+      (Boolean(req.user.firebaseUid) && req.user.firebaseUid === identifier) ||
       req.user.email?.toLowerCase() === identifier.toLowerCase();
     if (req.user.role !== 'admin' && !isOwner) {
       return res.status(403).json({ success: false, error: 'Access denied: You can only view your own wallet and monetization data.' });
@@ -1025,6 +1026,9 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], opt
       walletBalance: monetization.walletBalance,
       totalEarnings: monetization.totalEarnings,
       rpm: monetization.rpm,
+      rewardViewsTarget: monetization.rewardViewsTarget,
+      rewardAmount: monetization.rewardAmount,
+      perViewEarning: monetization.perViewEarning,
       totalViews: monetization.totalViews,
       monetizedViews: monetization.monetizedViews,
       cpm: monetization.cpm,
@@ -1049,6 +1053,8 @@ router.get(['/monetization/:identifier', '/monetization/stats/:identifier'], opt
       },
       bankDetails: monetization.bankDetails,
       payouts: monetization.payouts,
+      walletTransactions: monetization.walletTransactions || [],
+      transactions: monetization.walletTransactions || [],
       data: monetization,
       monetization
     });
@@ -1085,6 +1091,62 @@ router.post([
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Failed to update monetization' });
+  }
+});
+
+// Add / sync Masti Video App earnings directly into a specific creator's Total Earnings by User ID
+router.post(['/monetization/earn', '/monetization/:identifier/earn'], authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const canDelegate = canAdminDelegate(req);
+    const rawIdentifier = req.params.identifier;
+    let targetId = req.user!.id;
+
+    if (canDelegate) {
+      const supplied =
+        rawIdentifier ||
+        req.body?.userId ||
+        req.body?.uid ||
+        req.body?.firebaseUid ||
+        req.body?.userEmail ||
+        req.body?.email ||
+        (req.headers['x-user-id'] as string) ||
+        req.user!.id;
+      targetId = resolveCanonicalUserId(String(supplied));
+    } else if (rawIdentifier) {
+      const resolvedParam = resolveCanonicalUserId(rawIdentifier);
+      const isSelf =
+        req.user!.id === resolvedParam ||
+        (Boolean(req.user!.firebaseUid) && req.user!.firebaseUid === rawIdentifier) ||
+        req.user!.email?.toLowerCase() === rawIdentifier.toLowerCase();
+      if (!isSelf && req.user!.role !== 'admin') {
+        return res.status(403).json({ success: false, error: 'Access denied: You can only credit earnings to your own account.' });
+      }
+      targetId = resolvedParam;
+    }
+
+    const amount = Number(req.body?.amount ?? req.body?.earnedAmount ?? req.body?.earnings ?? req.body?.adRevenue ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ success: false, error: 'Valid earning amount (> 0) is required' });
+    }
+
+    const result = db.creditUserEarnings(targetId, amount, {
+      respectMonetizationStatus: req.body?.ignoreDisabled === true && req.user!.role === 'admin' ? false : true,
+      userName: req.body?.userName || req.body?.name,
+      email: req.body?.email || req.body?.userEmail,
+      firebaseUid: req.body?.firebaseUid || req.body?.uid,
+    });
+
+    return res.json({
+      success: true,
+      userId: result.monetization.userId,
+      credited: result.credited,
+      totalEarnings: result.totalEarnings,
+      isEnabled: result.monetization.isEnabled,
+      data: result.monetization,
+      monetization: result.monetization,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to credit earnings' });
   }
 });
 
@@ -1207,6 +1269,7 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
       viewsCount: result.viewsCount,
       views: result.viewsCount,
       earningsEarned: result.earningsEarned,
+      totalEarnings: result.totalEarnings,
       data: result
     });
   } catch (err: any) {

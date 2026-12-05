@@ -13,6 +13,7 @@ router.get('/overview', authenticate, requireAdmin, (_req: AuthenticatedRequest,
     const users = db.getUsers().map(u => ({
       id: u.id,
       name: u.name,
+      username: (u as any).username || '',
       email: u.email,
       role: u.role,
       avatarUrl: (u as any).avatarUrl,
@@ -43,6 +44,7 @@ router.get('/users', authenticate, requireAdmin, (_req: AuthenticatedRequest, re
     const users = db.getUsers().map(u => ({
       id: u.id,
       name: u.name,
+      username: (u as any).username || '',
       email: u.email,
       role: u.role,
       avatarUrl: (u as any).avatarUrl,
@@ -200,6 +202,87 @@ router.post('/users/:id/monetization', authenticate, requireAdmin, (req: Authent
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: 'Failed to update user monetization' });
+  }
+});
+
+// Bulk Update User Monetization ON/OFF & Reel Pay Reward Views-to-Amount Rate (Admin Only)
+router.post('/users/bulk-monetization', authenticate, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const applyToAll = body.applyToAll === true;
+    const rawIds = Array.isArray(body.userIds)
+      ? body.userIds.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      : undefined;
+
+    if (!applyToAll && (!rawIds || rawIds.length === 0)) {
+      return res.status(400).json({ success: false, error: 'Select users or set applyToAll: true.' });
+    }
+    if (rawIds && rawIds.length > 1000) {
+      return res.status(400).json({ success: false, error: 'Maximum 1000 users can be updated in one batch.' });
+    }
+
+    const allowedStatuses = new Set(['active', 'disabled', 'in_review', 'eligible', 'suspended']);
+    const monetizationStatus =
+      typeof body.monetizationStatus === 'string' && allowedStatuses.has(body.monetizationStatus)
+        ? body.monetizationStatus
+        : undefined;
+    const isEnabled = body.isEnabled !== undefined ? Boolean(body.isEnabled) : undefined;
+
+    let rewardViewsTarget: number | undefined;
+    let rewardAmount: number | undefined;
+    let rpm: number | undefined;
+
+    if (body.rewardViewsTarget !== undefined || body.rewardAmount !== undefined) {
+      const parsedViews = Math.floor(Number(body.rewardViewsTarget));
+      const parsedAmount = Number(body.rewardAmount);
+      if (!Number.isFinite(parsedViews) || parsedViews < 1 || parsedViews > 10_000_000) {
+        return res.status(400).json({ success: false, error: 'Valid rewardViewsTarget (1 to 10,000,000) required.' });
+      }
+      if (!Number.isFinite(parsedAmount) || parsedAmount < 0 || parsedAmount > 1_000_000) {
+        return res.status(400).json({ success: false, error: 'Valid rewardAmount (₹0 to ₹1,000,000) required.' });
+      }
+      rewardViewsTarget = parsedViews;
+      rewardAmount = Number(parsedAmount.toFixed(4));
+    } else if (body.rpm !== undefined) {
+      const parsedRpm = Number(body.rpm);
+      if (!Number.isFinite(parsedRpm) || parsedRpm < 0 || parsedRpm > 1_000_000) {
+        return res.status(400).json({ success: false, error: 'Valid rpm (>= 0) required.' });
+      }
+      rpm = parsedRpm;
+    }
+
+    if (
+      isEnabled === undefined &&
+      monetizationStatus === undefined &&
+      rewardViewsTarget === undefined &&
+      rpm === undefined
+    ) {
+      return res.status(400).json({ success: false, error: 'Provide monetization status or Reel Pay rate to update.' });
+    }
+
+    const result = db.bulkUpdateUserMonetization(
+      {
+        userIds: rawIds,
+        applyToAll,
+        applyGlobalDefault: body.applyGlobalDefault === true,
+        isEnabled,
+        monetizationStatus,
+        rewardViewsTarget,
+        rewardAmount,
+        rpm,
+      },
+      req.user?.id || 'masti_admin'
+    );
+
+    return res.json({
+      success: true,
+      updatedCount: result.updatedCount,
+      users: result.users,
+      rateSummary: result.rateSummary,
+      message: `${result.updatedCount} user(s) updated successfully.`,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || 'Failed to bulk update monetization' });
   }
 });
 
