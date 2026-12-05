@@ -7,7 +7,7 @@ bcrypt.setRandomFallback((n: number) => {
   catch { return Array.from({ length: n }, () => Math.floor(Math.random() * 256)); }
 });
 import { v4 as uuidv4 } from 'uuid';
-import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig, WatchEvent, PayoutBankKycDetails, PayoutMethod, PanVerificationStatus } from '@/legacy-app/types';
+import { User, MediaFile, ApiKey, Like, Save, Comment, Share, Follow, ChatMessage, Notification, SearchHistoryItem, ReportItem, SupportTicket, PayoutTransaction, TransactionHistoryEntry, MonetizationData, VideoFeedItem, AdMobConfig, WatchEvent, PayoutBankKycDetails, PayoutMethod, PanVerificationStatus, ChallengeStatus, ChallengeTargetMode, ChallengeVideoProgress, CreatorChallenge, CreatorChallengeProgress, ChallengeViewEvent, WalletTransaction } from '@/legacy-app/types';
 import { buildQualityOptions, buildAdaptiveStreamMeta } from './services/videoQuality';
 import {
   buildUserInterestProfile,
@@ -46,6 +46,10 @@ interface DatabaseSchema {
   support_tickets: SupportTicket[];
   payouts: PayoutTransaction[];
   transaction_history: TransactionHistoryEntry[];
+  creator_challenges: CreatorChallenge[];
+  creator_challenge_progress: CreatorChallengeProgress[];
+  challenge_view_events: ChallengeViewEvent[];
+  wallet_transactions: WalletTransaction[];
   admob_config?: AdMobConfig;
 }
 
@@ -67,6 +71,10 @@ class Database {
     support_tickets: [],
     payouts: [],
     transaction_history: [],
+    creator_challenges: [],
+    creator_challenge_progress: [],
+    challenge_view_events: [],
+    wallet_transactions: [],
     admob_config: {
       appId: 'ca-app-pub-3940256099942544~3347511713',
       bannerAdUnitId: 'ca-app-pub-3940256099942544/6300978111',
@@ -146,6 +154,10 @@ class Database {
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
           transaction_history: Array.isArray(parsed.transaction_history) ? parsed.transaction_history : [],
+          creator_challenges: Array.isArray(parsed.creator_challenges) ? parsed.creator_challenges : [],
+          creator_challenge_progress: Array.isArray(parsed.creator_challenge_progress) ? parsed.creator_challenge_progress : [],
+          challenge_view_events: Array.isArray(parsed.challenge_view_events) ? parsed.challenge_view_events : [],
+          wallet_transactions: Array.isArray(parsed.wallet_transactions) ? parsed.wallet_transactions : [],
           admob_config: parsed.admob_config ? { ...this.data.admob_config, ...parsed.admob_config } : this.data.admob_config
         };
         this.ensureOwnerUserExists();
@@ -179,6 +191,10 @@ class Database {
           support_tickets: Array.isArray(parsed.support_tickets) ? parsed.support_tickets : [],
           payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
           transaction_history: Array.isArray(parsed.transaction_history) ? parsed.transaction_history : [],
+          creator_challenges: Array.isArray(parsed.creator_challenges) ? parsed.creator_challenges : [],
+          creator_challenge_progress: Array.isArray(parsed.creator_challenge_progress) ? parsed.creator_challenge_progress : [],
+          challenge_view_events: Array.isArray(parsed.challenge_view_events) ? parsed.challenge_view_events : [],
+          wallet_transactions: Array.isArray(parsed.wallet_transactions) ? parsed.wallet_transactions : [],
           admob_config: parsed.admob_config ? { ...this.data.admob_config, ...parsed.admob_config } : this.data.admob_config
         };
         this.ensureOwnerUserExists();
@@ -206,6 +222,22 @@ class Database {
     }
     if (!Array.isArray(this.data.transaction_history)) {
       this.data.transaction_history = [];
+      changed = true;
+    }
+    if (!Array.isArray(this.data.creator_challenges)) {
+      this.data.creator_challenges = [];
+      changed = true;
+    }
+    if (!Array.isArray(this.data.creator_challenge_progress)) {
+      this.data.creator_challenge_progress = [];
+      changed = true;
+    }
+    if (!Array.isArray(this.data.challenge_view_events)) {
+      this.data.challenge_view_events = [];
+      changed = true;
+    }
+    if (!Array.isArray(this.data.wallet_transactions)) {
+      this.data.wallet_transactions = [];
       changed = true;
     }
     for (const p of this.data.payouts) {
@@ -1580,6 +1612,16 @@ class Database {
     const canonicalOwnerId = media.userId ? this.resolveCanonicalUserId(media.userId) : (media.userEmail ? this.resolveCanonicalUserId(media.userEmail) : 'usr_anonymous');
     const ownerUser = canonicalOwnerId !== 'usr_anonymous' ? this.findUserByIdentifier(canonicalOwnerId) : undefined;
 
+    const inferredOriginal =
+      media.isOriginal !== undefined
+        ? Boolean(media.isOriginal)
+        : (
+            media.isRepost !== true &&
+            !media.repostedFromId &&
+            !String(media.storedName || '').startsWith('external_') &&
+            !(media.tags || []).some(t => ['url_import', 'repost', 'duet_copy', 'copied'].includes(String(t).toLowerCase()))
+          );
+
     const newMedia: MediaFile = {
       ...media,
       userId: ownerUser?.id || canonicalOwnerId || media.userId,
@@ -1591,12 +1633,20 @@ class Database {
       commentsCount: media.commentsCount ?? 0,
       sharesCount: media.sharesCount ?? 0,
       savesCount: media.savesCount ?? 0,
+      isOriginal: inferredOriginal,
       folder: resolvedFolder,
       id,
       createdAt: now,
       updatedAt: now
     };
     this.data.media_files.unshift(newMedia);
+    if (newMedia.mediaType === 'video' && newMedia.userId && newMedia.userId !== 'usr_anonymous') {
+      try {
+        this.evaluateActiveChallengesForUser(newMedia.userId);
+      } catch (err) {
+        console.warn('[CreatorChallenge] Post-upload evaluation skipped:', err);
+      }
+    }
     this.persist();
     return newMedia;
   }
@@ -2462,7 +2512,7 @@ class Database {
     mediaId: string,
     viewerId?: string,
     telemetry?: WatchTelemetryInput
-  ): { viewsCount: number; earningsEarned: number } {
+  ): { viewsCount: number; earningsEarned: number; totalEarnings?: number } {
     const media = this.getMediaById(mediaId);
     if (!media) return { viewsCount: 0, earningsEarned: 0 };
 
@@ -2472,23 +2522,140 @@ class Database {
       Number(telemetry.watchTimeSec) < 1.5;
 
     let earningsEarned = 0;
+    let updatedTotalEarnings: number | undefined;
+
     if (!isPureEarlySkip) {
       media.viewsCount = (media.viewsCount || 0) + 1;
 
-      // Check if media creator's monetization is active
-      let isOwnerMonetized = false;
-      if (media.userId || (media as any).userEmail) {
-        const ownerMonetization = this.getMonetizationData(media.userId || (media as any).userEmail);
-        isOwnerMonetized = ownerMonetization.isEnabled && ownerMonetization.monetizationStatus === 'active';
+      if (media.mediaType === 'video') {
+        if (!Array.isArray(this.data.challenge_view_events)) {
+          this.data.challenge_view_events = [];
+        }
+        this.data.challenge_view_events.push({
+          id: 'cve_' + uuidv4().slice(0, 10),
+          mediaId: media.id,
+          creatorId: this.resolveCanonicalUserId(media.userId || media.userEmail || 'usr_anonymous'),
+          viewerId: viewerId ? this.resolveCanonicalUserId(viewerId) : undefined,
+          isOriginal: this.isMediaOriginalVideo(media),
+          viewedAt: new Date().toISOString(),
+        });
+        if (this.data.challenge_view_events.length > 50000) {
+          this.data.challenge_view_events = this.data.challenge_view_events.slice(-50000);
+        }
       }
 
-      // Base RPM: ₹35 per 1,000 views = ₹0.035 per view ONLY if monetization is active!
-      earningsEarned = isOwnerMonetized ? 0.035 : 0;
+      const ownerIdentifier = media.userId || (media as any).userEmail;
+      if (ownerIdentifier) {
+        const ownerUser =
+          this.findUserByIdentifier(media.userId) ||
+          ((media as any).userEmail ? this.findUserByIdentifier((media as any).userEmail) : undefined);
+        const targetId = ownerUser?.id || ownerIdentifier;
+        const ownerMonetization = this.getMonetizationData(targetId);
+        const isOwnerMonetized =
+          Boolean(ownerMonetization.isEnabled) &&
+          (ownerMonetization.monetizationStatus === 'active' || ownerMonetization.monetizationStatus === 'approved');
+
+        if (isOwnerMonetized) {
+          // Exact Reel Pay Reward rate: rewardAmount per rewardViewsTarget views (no 15% cut)
+          const perViewEarning = ownerMonetization.perViewEarning !== undefined
+            ? Number(ownerMonetization.perViewEarning)
+            : Number((((ownerMonetization.rpm ?? 1.0) / 1000)).toFixed(6));
+          earningsEarned = perViewEarning;
+
+          if (ownerUser && perViewEarning >= 0) {
+            const settings = { ...((ownerUser as any).monetizationSettings || {}) };
+            const baseTotal =
+              settings.totalEarnings !== undefined && settings.totalEarnings !== null
+                ? Number(settings.totalEarnings)
+                : Number(ownerMonetization.totalEarnings || 0);
+            const baseWallet =
+              settings.walletBalance !== undefined && settings.walletBalance !== null
+                ? Number(settings.walletBalance)
+                : Number(ownerMonetization.walletBalance || 0);
+            settings.totalEarnings = Number((baseTotal + perViewEarning).toFixed(6));
+            settings.walletBalance = Number((baseWallet + perViewEarning).toFixed(6));
+            (ownerUser as any).monetizationSettings = settings;
+            ownerUser.updatedAt = new Date().toISOString();
+          }
+        }
+
+        if (media.mediaType === 'video' && targetId && targetId !== 'usr_anonymous') {
+          try {
+            this.evaluateActiveChallengesForUser(targetId);
+          } catch (err) {
+            console.warn('[CreatorChallenge] Post-view evaluation skipped:', err);
+          }
+        }
+        updatedTotalEarnings = this.getMonetizationData(targetId).totalEarnings;
+      }
     }
 
     this.appendWatchTelemetryEvent(media, viewerId, telemetry, true);
     this.persist();
-    return { viewsCount: media.viewsCount || 0, earningsEarned };
+    return {
+      viewsCount: media.viewsCount || 0,
+      earningsEarned: Number(earningsEarned.toFixed(4)),
+      ...(updatedTotalEarnings !== undefined ? { totalEarnings: updatedTotalEarnings } : {}),
+    };
+  }
+
+  creditUserEarnings(
+    userIdOrEmail: string,
+    amount: number,
+    options?: { respectMonetizationStatus?: boolean; userName?: string; email?: string; firebaseUid?: string }
+  ): { credited: number; totalEarnings: number; monetization: MonetizationData } {
+    const cleanAmount = Number(amount);
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('Earning amount must be greater than 0.');
+    }
+
+    let user = this.findUserByIdentifier(userIdOrEmail);
+    if (!user && options?.email && options.email.includes('@')) {
+      user = this.findUserByEmail(options.email);
+    }
+    if (!user) {
+      user = this.resolveOrSyncActor({
+        userId: userIdOrEmail,
+        firebaseUid: options?.firebaseUid,
+        email: options?.email,
+        userName: options?.userName,
+      });
+    }
+    if (!user) {
+      throw new Error('User not found for earnings credit.');
+    }
+
+    const before = this.getMonetizationData(user.id);
+    const shouldCheckStatus = options?.respectMonetizationStatus !== false;
+    if (shouldCheckStatus && (!before.isEnabled || before.monetizationStatus === 'disabled')) {
+      return {
+        credited: 0,
+        totalEarnings: before.totalEarnings,
+        monetization: before,
+      };
+    }
+
+    const settings = { ...((user as any).monetizationSettings || {}) };
+    const baseTotal = (settings.totalEarnings !== undefined && settings.totalEarnings !== null)
+      ? Number(settings.totalEarnings)
+      : Number(before.totalEarnings || 0);
+    const nextTotal = Math.max(0, Number((baseTotal + cleanAmount).toFixed(6)));
+    settings.totalEarnings = nextTotal;
+
+    if (settings.walletBalance !== undefined && settings.walletBalance !== null) {
+      settings.walletBalance = Math.max(0, Number((Number(settings.walletBalance) + cleanAmount).toFixed(6)));
+    }
+
+    (user as any).monetizationSettings = settings;
+    user.updatedAt = new Date().toISOString();
+    this.persist();
+
+    const updated = this.getMonetizationData(user.id);
+    return {
+      credited: Number(cleanAmount.toFixed(2)),
+      totalEarnings: updated.totalEarnings,
+      monetization: updated,
+    };
   }
 
   extractPayoutKycFields(raw: any = {}): PayoutBankKycDetails {
@@ -2668,6 +2835,76 @@ class Database {
     };
   }
 
+  isUserMonetized(user?: User): boolean {
+    if (!user) return false;
+    const settings = ((user as any).monetizationSettings || {}) as Record<string, any>;
+    const status = String(
+      (user as any).monetizationStatus ||
+      (settings.isEnabled === true ? 'active' : 'disabled')
+    ).toLowerCase();
+    return (status === 'active' || status === 'approved') && settings.isEnabled !== false;
+  }
+
+  getUserRewardRate(user?: User): {
+    rewardViewsTarget: number;
+    rewardAmount: number;
+    rpm: number;
+    perViewEarning: number;
+  } {
+    const custom = ((user as any)?.monetizationSettings || {}) as Record<string, any>;
+    const globalCfg = this.data.admob_config;
+
+    if (
+      custom.rewardViewsTarget !== undefined &&
+      custom.rewardViewsTarget !== null &&
+      Number(custom.rewardViewsTarget) >= 1 &&
+      custom.rewardAmount !== undefined &&
+      custom.rewardAmount !== null &&
+      Number(custom.rewardAmount) >= 0
+    ) {
+      const rewardViewsTarget = Math.max(1, Math.floor(Number(custom.rewardViewsTarget)));
+      const rewardAmount = Math.max(0, Number(custom.rewardAmount));
+      const perViewEarning = Number((rewardAmount / rewardViewsTarget).toFixed(6));
+      const rpm = Number(((rewardAmount / rewardViewsTarget) * 1000).toFixed(6));
+      return { rewardViewsTarget, rewardAmount, rpm, perViewEarning };
+    }
+
+    if (custom.rpm !== undefined && custom.rpm !== null && Number.isFinite(Number(custom.rpm))) {
+      const rpm = Math.max(0, Number(custom.rpm));
+      return {
+        rewardViewsTarget: 1000,
+        rewardAmount: rpm,
+        rpm,
+        perViewEarning: Number((rpm / 1000).toFixed(6)),
+      };
+    }
+
+    if (
+      globalCfg?.rewardViewsTarget !== undefined &&
+      globalCfg.rewardViewsTarget !== null &&
+      Number(globalCfg.rewardViewsTarget) >= 1 &&
+      globalCfg.rewardAmount !== undefined &&
+      globalCfg.rewardAmount !== null &&
+      Number(globalCfg.rewardAmount) >= 0
+    ) {
+      const rewardViewsTarget = Math.max(1, Math.floor(Number(globalCfg.rewardViewsTarget)));
+      const rewardAmount = Math.max(0, Number(globalCfg.rewardAmount));
+      return {
+        rewardViewsTarget,
+        rewardAmount,
+        rpm: Number(((rewardAmount / rewardViewsTarget) * 1000).toFixed(6)),
+        perViewEarning: Number((rewardAmount / rewardViewsTarget).toFixed(6)),
+      };
+    }
+
+    return {
+      rewardViewsTarget: 1000,
+      rewardAmount: 1.0,
+      rpm: 1.0,
+      perViewEarning: 0.001,
+    };
+  }
+
   getMonetizationData(userIdOrEmail: string): MonetizationData {
     const user = this.findUserByIdentifier(userIdOrEmail);
     const userId = user?.id || userIdOrEmail;
@@ -2680,22 +2917,32 @@ class Database {
            (user?.email && m.userEmail?.toLowerCase() === user.email.toLowerCase())
     );
     const totalViews = userMedia.reduce((sum, m) => sum + (m.viewsCount || 0), 0);
-    const monetizedViews = Math.floor(totalViews * 0.85);
+    const monetizedViews = totalViews;
 
     // Custom admin overrides if configured
     const custom = (user as any)?.monetizationSettings || {};
     const savedBank = (custom.bankDetails || {}) as PayoutBankKycDetails;
     const isExplicitlyDisabled = (user as any)?.monetizationStatus === 'disabled' || custom.isEnabled === false;
 
-    // RPM ₹1.00 per 1k views by default
-    const rpm = custom.rpm !== undefined ? Number(custom.rpm) : 1.0;
-    const cpm = custom.cpm !== undefined ? Number(custom.cpm) : 1.0;
+    const rateInfo = this.getUserRewardRate(user);
+    const rpm = rateInfo.rpm;
+    const cpm = custom.cpm !== undefined ? Number(custom.cpm) : rateInfo.rpm;
 
-    const calculatedGross = Number(((monetizedViews / 1000) * rpm).toFixed(2));
-    const baseBonus = 0.0;
-    const totalEarnings = (custom.totalEarnings !== undefined && custom.totalEarnings !== null)
+    // Monetization status: eligible / active / disabled
+    let monetizationStatus: 'eligible' | 'approved' | 'active' | 'in_review' | 'disabled' | 'suspended' = 'disabled';
+    if ((user as any)?.monetizationStatus) {
+      monetizationStatus = (user as any).monetizationStatus;
+    } else if (isExplicitlyDisabled) {
+      monetizationStatus = 'disabled';
+    }
+
+    const isEnabled = monetizationStatus === 'active' || monetizationStatus === 'approved';
+
+    const calculatedGross = isEnabled ? Number((monetizedViews * rateInfo.perViewEarning).toFixed(2)) : 0;
+    const rawTotalEarnings = (custom.totalEarnings !== undefined && custom.totalEarnings !== null)
       ? Number(custom.totalEarnings)
-      : (calculatedGross + baseBonus);
+      : calculatedGross;
+    const totalEarnings = Math.max(0, Number(rawTotalEarnings.toFixed(2)));
 
     const userPayouts = this.data.payouts
       .filter(p =>
@@ -2707,18 +2954,8 @@ class Database {
 
     const totalPaidOut = userPayouts.filter(p => p.status === 'completed').reduce((sum, p) => sum + p.amount, 0);
     const walletBalance = (custom.walletBalance !== undefined && custom.walletBalance !== null)
-      ? Number(custom.walletBalance)
+      ? Math.max(0, Number(Number(custom.walletBalance).toFixed(2)))
       : Math.max(0, Number((totalEarnings - totalPaidOut).toFixed(2)));
-
-    // Monetization status: eligible / active / disabled
-    let monetizationStatus: 'eligible' | 'approved' | 'active' | 'in_review' | 'disabled' | 'suspended' = 'disabled';
-    if ((user as any)?.monetizationStatus) {
-      monetizationStatus = (user as any).monetizationStatus;
-    } else if (isExplicitlyDisabled) {
-      monetizationStatus = 'disabled';
-    }
-
-    const isEnabled = monetizationStatus === 'active' || monetizationStatus === 'approved';
 
     const statusMessage = isEnabled
       ? 'Monetization is ACTIVE on Masti Video App. Earnings from views and payouts are enabled.'
@@ -2774,13 +3011,17 @@ class Database {
       estimatedMonthlyRevenue: Number((totalEarnings * 1.4).toFixed(2)),
       rpm,
       cpm,
+      rewardViewsTarget: rateInfo.rewardViewsTarget,
+      rewardAmount: rateInfo.rewardAmount,
+      perViewEarning: rateInfo.perViewEarning,
       totalViews,
       monetizedViews,
       currency: 'INR',
       payoutSetupCompleted,
       payoutSetupUpdatedAt: bankDetails.updatedAt,
       bankDetails,
-      payouts: userPayouts
+      payouts: userPayouts,
+      walletTransactions: this.getUserWalletTransactions(userId)
     };
   }
 
@@ -2939,6 +3180,8 @@ class Database {
     totalEarnings?: number | null;
     rpm?: number;
     cpm?: number;
+    rewardViewsTarget?: number;
+    rewardAmount?: number;
     upiId?: string;
     accountHolderName?: string;
     note?: string;
@@ -2971,6 +3214,7 @@ class Database {
       });
     }
 
+    const wasMonetized = this.isUserMonetized(user);
     const currentSettings = { ...((user as any).monetizationSettings || {}) };
     if (update.walletBalance === null) {
       delete currentSettings.walletBalance;
@@ -2992,13 +3236,51 @@ class Database {
       newStatus = 'active';
     }
 
+    let rateFields: Record<string, number> = {};
+    if (update.rewardViewsTarget !== undefined || update.rewardAmount !== undefined) {
+      const prevRate = this.getUserRewardRate(user);
+      const nextViews = update.rewardViewsTarget !== undefined
+        ? Math.max(1, Math.floor(Number(update.rewardViewsTarget)))
+        : prevRate.rewardViewsTarget;
+      const nextAmt = update.rewardAmount !== undefined
+        ? Math.max(0, Number(update.rewardAmount))
+        : prevRate.rewardAmount;
+      if (!Number.isFinite(nextViews) || nextViews < 1 || !Number.isFinite(nextAmt) || nextAmt < 0) {
+        throw new Error('Valid views target (>= 1) aur amount (>= 0) dalein.');
+      }
+      const computedRpm = Number(((nextAmt / nextViews) * 1000).toFixed(6));
+      rateFields = {
+        rewardViewsTarget: nextViews,
+        rewardAmount: nextAmt,
+        rpm: computedRpm,
+      };
+    } else if (update.rpm !== undefined && Number.isFinite(Number(update.rpm))) {
+      const cleanRpm = Math.max(0, Number(update.rpm));
+      rateFields = {
+        rewardViewsTarget: 1000,
+        rewardAmount: cleanRpm,
+        rpm: cleanRpm,
+      };
+    }
+
+    const willBeMonetized = (newStatus === 'active' || newStatus === 'approved');
+    // Ensure old disabled views don't count retroactively when monetization is newly turned ON
+    if (!wasMonetized && willBeMonetized) {
+      if (currentSettings.totalEarnings === undefined && update.totalEarnings === undefined) {
+        currentSettings.totalEarnings = 0;
+      }
+      if (currentSettings.walletBalance === undefined && update.walletBalance === undefined) {
+        currentSettings.walletBalance = 0;
+      }
+    }
+
     (user as any).monetizationStatus = newStatus;
     (user as any).monetizationSettings = {
       ...currentSettings,
       isEnabled: newStatus !== 'disabled',
       ...(update.walletBalance !== undefined && update.walletBalance !== null ? { walletBalance: Math.max(0, Number(update.walletBalance)) } : {}),
       ...(update.totalEarnings !== undefined && update.totalEarnings !== null ? { totalEarnings: Math.max(0, Number(update.totalEarnings)) } : {}),
-      ...(update.rpm !== undefined ? { rpm: Number(update.rpm) } : {}),
+      ...rateFields,
       ...(update.cpm !== undefined ? { cpm: Number(update.cpm) } : {}),
       ...(update.upiId ? { upiId: update.upiId } : {}),
       ...(update.accountHolderName ? { accountHolderName: update.accountHolderName } : {}),
@@ -3023,8 +3305,149 @@ class Database {
       });
     }
 
+    if (!wasMonetized && this.isUserMonetized(user)) {
+      this.syncActiveChallengesForUserOnboarding(user, 'masti_admin');
+    }
+
     this.persist();
     return this.getMonetizationData(user.id);
+  }
+
+  bulkUpdateUserMonetization(
+    params: {
+      userIds?: string[];
+      applyToAll?: boolean;
+      applyGlobalDefault?: boolean;
+      isEnabled?: boolean;
+      monetizationStatus?: 'active' | 'disabled' | 'in_review' | 'eligible' | 'suspended';
+      rewardViewsTarget?: number;
+      rewardAmount?: number;
+      rpm?: number;
+    },
+    adminActorId: string = 'masti_admin'
+  ): {
+    updatedCount: number;
+    users: Array<{ id: string; monetization: MonetizationData }>;
+    rateSummary?: { rewardViewsTarget: number; rewardAmount: number; rpm: number; perViewEarning: number };
+  } {
+    let targetUsers: User[] = [];
+    if (params.applyToAll) {
+      const nonAdmins = this.data.users.filter(u => u.role !== 'admin');
+      targetUsers = nonAdmins.length > 0 ? nonAdmins : [...this.data.users];
+    } else if (Array.isArray(params.userIds) && params.userIds.length > 0) {
+      const seen = new Set<string>();
+      for (const rawId of params.userIds) {
+        const found = this.findUserByIdentifier(String(rawId || '').trim());
+        if (found && !seen.has(found.id)) {
+          seen.add(found.id);
+          targetUsers.push(found);
+        }
+      }
+    } else {
+      throw new Error('Kam se kam ek user select karein ya applyToAll chunein.');
+    }
+
+    let rateSummary: { rewardViewsTarget: number; rewardAmount: number; rpm: number; perViewEarning: number } | undefined;
+    if (params.rewardViewsTarget !== undefined || params.rewardAmount !== undefined) {
+      const views = Math.floor(Number(params.rewardViewsTarget));
+      const amt = Number(params.rewardAmount);
+      if (!Number.isFinite(views) || views < 1) {
+        throw new Error('Views target kam se kam 1 hona chahiye.');
+      }
+      if (!Number.isFinite(amt) || amt < 0) {
+        throw new Error('Reward amount 0 ya usse zyada hona chahiye.');
+      }
+      rateSummary = {
+        rewardViewsTarget: views,
+        rewardAmount: amt,
+        rpm: Number(((amt / views) * 1000).toFixed(6)),
+        perViewEarning: Number((amt / views).toFixed(6)),
+      };
+    } else if (params.rpm !== undefined) {
+      const rpmVal = Number(params.rpm);
+      if (!Number.isFinite(rpmVal) || rpmVal < 0) {
+        throw new Error('Valid RPM rate required.');
+      }
+      rateSummary = {
+        rewardViewsTarget: 1000,
+        rewardAmount: rpmVal,
+        rpm: rpmVal,
+        perViewEarning: Number((rpmVal / 1000).toFixed(6)),
+      };
+    }
+
+    const hasStatusChange = params.isEnabled !== undefined || params.monetizationStatus !== undefined;
+    const results: Array<{ id: string; monetization: MonetizationData }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (const user of targetUsers) {
+      const wasMonetized = this.isUserMonetized(user);
+      const settings = { ...((user as any).monetizationSettings || {}) };
+      const existingStatus = (user as any).monetizationStatus || (settings.isEnabled === true ? 'active' : 'disabled');
+      let nextStatus = existingStatus;
+      if (params.monetizationStatus) {
+        nextStatus = params.monetizationStatus;
+      } else if (params.isEnabled === false) {
+        nextStatus = 'disabled';
+      } else if (params.isEnabled === true) {
+        nextStatus = 'active';
+      }
+
+      const willBeMonetized = nextStatus === 'active' || nextStatus === 'approved';
+      if (!wasMonetized && willBeMonetized) {
+        if (settings.totalEarnings === undefined) settings.totalEarnings = 0;
+        if (settings.walletBalance === undefined) settings.walletBalance = 0;
+      }
+
+      (user as any).monetizationStatus = nextStatus;
+      (user as any).monetizationSettings = {
+        ...settings,
+        isEnabled: nextStatus !== 'disabled',
+        ...(rateSummary
+          ? {
+              rewardViewsTarget: rateSummary.rewardViewsTarget,
+              rewardAmount: rateSummary.rewardAmount,
+              rpm: rateSummary.rpm,
+            }
+          : {}),
+      };
+      user.updatedAt = nowIso;
+
+      if (hasStatusChange && nextStatus !== existingStatus) {
+        this.createNotification({
+          userId: user.id,
+          actorId: adminActorId || 'masti_admin',
+          actorName: 'Masti Bash Admin',
+          type: 'monetization',
+          title: nextStatus === 'active' ? '💰 Monetization Activated!' : '⚠️ Monetization Status Changed',
+          message:
+            nextStatus === 'active'
+              ? 'Admin has approved & enabled your monetization! Earnings from video views and payouts are active.'
+              : `Your creator monetization status has been set to: ${String(nextStatus).toUpperCase()} by Admin.`,
+        });
+      }
+
+      if (!wasMonetized && this.isUserMonetized(user)) {
+        this.syncActiveChallengesForUserOnboarding(user, adminActorId);
+      }
+
+      results.push({ id: user.id, monetization: this.getMonetizationData(user.id) });
+    }
+
+    if ((params.applyToAll || params.applyGlobalDefault) && rateSummary) {
+      this.updateAdMobConfig({
+        rewardViewsTarget: rateSummary.rewardViewsTarget,
+        rewardAmount: rateSummary.rewardAmount,
+        earningRatePer1000Views: rateSummary.rpm,
+      });
+    }
+
+    this.persist();
+    return {
+      updatedCount: results.length,
+      users: results,
+      ...(rateSummary ? { rateSummary } : {}),
+    };
   }
 
   parseOrFormatPayoutDetails(params: {
@@ -4796,6 +5219,831 @@ class Database {
     };
     this.persist();
     return this.data.admob_config;
+  }
+
+  // ---------------- FACEBOOK-STYLE CREATOR CHALLENGE & EXTRA BONUS ENGINE ---------------- //
+  isMediaOriginalVideo(media: MediaFile): boolean {
+    if (!media || media.mediaType !== 'video') return false;
+    if (media.visibility === 'private') return false;
+    if (media.isOriginal === false) return false;
+    if ((media as any).isRepost === true || Boolean((media as any).repostedFromId)) return false;
+    if (String(media.storedName || '').startsWith('external_')) return false;
+    const blockedTags = new Set(['url_import', 'repost', 'duet_copy', 'copied']);
+    if (Array.isArray(media.tags) && media.tags.some(t => blockedTags.has(String(t || '').toLowerCase()))) {
+      return false;
+    }
+    return true;
+  }
+
+  private parseChallengeSchedule(input: {
+    startDate?: string;
+    startTime?: string;
+    expiryDate?: string;
+    expiryTime?: string;
+    startsAt?: string;
+    expiresAt?: string;
+  }): {
+    startDate: string;
+    startTime: string;
+    expiryDate: string;
+    expiryTime: string;
+    startsAt: string;
+    expiresAt: string;
+  } {
+    const resolveTimestamp = (isoStr?: string, dateStr?: string, timeStr?: string, label = 'date/time'): { ms: number; iso: string; date: string; time: string } => {
+      let dt: Date | null = null;
+      if (isoStr && String(isoStr).trim()) {
+        const parsed = new Date(String(isoStr).trim());
+        if (!Number.isNaN(parsed.getTime())) dt = parsed;
+      }
+      if (!dt && dateStr && String(dateStr).trim()) {
+        const cleanDate = String(dateStr).trim();
+        const cleanTime = (timeStr && /^\d{2}:\d{2}(:\d{2})?$/.test(String(timeStr).trim()))
+          ? String(timeStr).trim()
+          : '00:00';
+        const timeWithSec = cleanTime.length === 5 ? `${cleanTime}:00` : cleanTime;
+        // Default to IST (+05:30) when only date + time strings are supplied without explicit timezone
+        const parsed = new Date(`${cleanDate}T${timeWithSec}+05:30`);
+        if (!Number.isNaN(parsed.getTime())) dt = parsed;
+      }
+      if (!dt || Number.isNaN(dt.getTime())) {
+        throw new Error(`Valid ${label} is required.`);
+      }
+      const iso = dt.toISOString();
+      const istFormatted = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(dt);
+      const part = (t: string) => istFormatted.find(p => p.type === t)?.value || '00';
+      const derivedDate = (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim()))
+        ? dateStr.trim()
+        : `${part('year')}-${part('month')}-${part('day')}`;
+      const derivedTime = (timeStr && /^\d{2}:\d{2}/.test(timeStr.trim()))
+        ? timeStr.trim().slice(0, 5)
+        : `${part('hour')}:${part('minute')}`;
+      return { ms: dt.getTime(), iso, date: derivedDate, time: derivedTime };
+    };
+
+    const start = resolveTimestamp(input.startsAt, input.startDate, input.startTime, 'Challenge Start Date & Time');
+    const expiry = resolveTimestamp(input.expiresAt, input.expiryDate, input.expiryTime, 'Challenge Expiry Date & Time');
+    if (expiry.ms <= start.ms) {
+      throw new Error('Challenge Expiry Date & Time must be after Challenge Start Date & Time.');
+    }
+
+    return {
+      startDate: start.date,
+      startTime: start.time,
+      expiryDate: expiry.date,
+      expiryTime: expiry.time,
+      startsAt: start.iso,
+      expiresAt: expiry.iso,
+    };
+  }
+
+  syncExpiredChallenges(nowMs: number = Date.now()): boolean {
+    if (!Array.isArray(this.data.creator_challenges)) {
+      this.data.creator_challenges = [];
+      return false;
+    }
+    let changed = false;
+    const nowIso = new Date(nowMs).toISOString();
+    for (const ch of this.data.creator_challenges) {
+      const expMs = Date.parse(ch.expiresAt);
+      if (
+        Number.isFinite(expMs) &&
+        nowMs > expMs &&
+        (ch.status === 'active' || ch.status === 'paused')
+      ) {
+        ch.status = 'expired';
+        ch.updatedAt = nowIso;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persist();
+    }
+    return changed;
+  }
+
+  private getTargetedUsersForChallenge(challenge: CreatorChallenge): User[] {
+    if (challenge.targetMode === 'single' && challenge.targetUserId) {
+      const found = this.findUserByIdentifier(challenge.targetUserId);
+      if (found) return [found];
+      return [];
+    }
+    // Only users with Monetization ENABLED receive All-Users Creator Challenges & Bonuses
+    return this.data.users.filter(u => u.role !== 'admin' && this.isUserMonetized(u));
+  }
+
+  private isChallengeTargetingUser(challenge: CreatorChallenge, userId: string): boolean {
+    const user = this.findUserByIdentifier(userId);
+    if (challenge.targetMode === 'all') {
+      return Boolean(user && user.role !== 'admin' && this.isUserMonetized(user));
+    }
+    if (!challenge.targetUserId) return false;
+    const aliases = this.getUserAliasIds(user, userId);
+    const targetCanonical = this.resolveCanonicalUserId(challenge.targetUserId);
+    return (
+      aliases.has(String(challenge.targetUserId).toLowerCase()) ||
+      aliases.has(targetCanonical.toLowerCase())
+    );
+  }
+
+  private syncActiveChallengesForUserOnboarding(user: User, adminActorId: string = 'masti_admin') {
+    if (!this.isUserMonetized(user)) return;
+    this.syncExpiredChallenges();
+    for (const challenge of this.data.creator_challenges || []) {
+      if (challenge.status !== 'active') continue;
+      if (!this.isChallengeTargetingUser(challenge, user.id)) continue;
+      const alreadyNotifiedKey = `challenge_notify_${challenge.id}_activated`;
+      const dup = this.data.notifications.some(
+        n => n.userId === user.id && n.mediaId === alreadyNotifiedKey
+      );
+      if (!dup) {
+        this.createNotification({
+          userId: user.id,
+          actorId: adminActorId || 'masti_challenge_bot',
+          actorName: 'Masti Creator Challenges',
+          type: 'monetization',
+          title: `🎯 New Creator Challenge: ${challenge.challengeName}`,
+          message: `Upload ${challenge.originalVideosTarget} original video(s) with ${challenge.viewsPerVideoTarget}+ views each & ${challenge.totalViewsTarget}+ total views before ${challenge.expiryDate} ${challenge.expiryTime} to earn ₹${challenge.bonusAmount.toFixed(2)} Extra Bonus!`,
+          mediaId: alreadyNotifiedKey,
+        });
+      }
+      this.evaluateChallengeForUser(challenge.id, user.id);
+    }
+  }
+
+  private notifyChallengeUsers(challenge: CreatorChallenge, eventType: 'activated' | 'updated' | 'paused' | 'cancelled', adminActorId: string) {
+    const targets = this.getTargetedUsersForChallenge(challenge).filter(u => this.isUserMonetized(u));
+    if (targets.length === 0) return;
+
+    const alreadyNotifiedKey = `challenge_notify_${challenge.id}_${eventType}`;
+    for (const u of targets) {
+      // Prevent duplicate activation spam to the same user for the same challenge
+      if (eventType === 'activated') {
+        const dup = this.data.notifications.some(
+          n => n.userId === u.id && n.mediaId === alreadyNotifiedKey
+        );
+        if (dup) continue;
+      }
+
+      let title = `🎯 New Creator Challenge: ${challenge.challengeName}`;
+      let message = `Upload ${challenge.originalVideosTarget} original video(s) with ${challenge.viewsPerVideoTarget}+ views each & ${challenge.totalViewsTarget}+ total views before ${challenge.expiryDate} ${challenge.expiryTime} to earn ₹${challenge.bonusAmount.toFixed(2)} Extra Bonus!`;
+
+      if (eventType === 'paused') {
+        title = `⏸️ Challenge Paused: ${challenge.challengeName}`;
+        message = `Admin paused "${challenge.challengeName}". Progress tracking is temporarily paused.`;
+      } else if (eventType === 'cancelled') {
+        title = `❌ Challenge Cancelled: ${challenge.challengeName}`;
+        message = `Creator challenge "${challenge.challengeName}" has been cancelled by Admin.`;
+      }
+
+      this.createNotification({
+        userId: u.id,
+        actorId: adminActorId || 'masti_challenge_bot',
+        actorName: 'Masti Creator Challenges',
+        type: 'monetization',
+        title,
+        message,
+        mediaId: eventType === 'activated' ? alreadyNotifiedKey : undefined,
+      });
+    }
+  }
+
+  createChallenge(input: any, adminActorId: string = 'usr_rajkali_owner'): CreatorChallenge {
+    this.syncExpiredChallenges();
+
+    const challengeName = String(input?.challengeName ?? input?.name ?? '').trim();
+    if (challengeName.length < 2) {
+      throw new Error('Challenge Name kam se kam 2 characters ka hona chahiye.');
+    }
+
+    const rawMode = String(input?.targetMode || (input?.targetUserId ? 'single' : 'all')).toLowerCase();
+    const targetMode: ChallengeTargetMode = rawMode === 'single' ? 'single' : 'all';
+
+    let targetUserId: string | undefined;
+    let targetUserName: string | undefined;
+    if (targetMode === 'single') {
+      const rawUid = String(input?.targetUserId ?? input?.userId ?? '').trim();
+      if (!rawUid) {
+        throw new Error('Single user challenge ke liye User ID select karein.');
+      }
+      const targetUser = this.findUserByIdentifier(rawUid);
+      if (!targetUser) {
+        throw new Error(`User ID "${rawUid}" database mein nahi mila.`);
+      }
+      targetUserId = targetUser.id;
+      targetUserName = targetUser.name;
+    }
+
+    const originalVideosTarget = Math.floor(Number(input?.originalVideosTarget ?? 1));
+    const viewsPerVideoTarget = Math.floor(Number(input?.viewsPerVideoTarget ?? 0));
+    const totalViewsTarget = Math.floor(Number(input?.totalViewsTarget ?? 0));
+    const bonusAmount = Number(Number(input?.bonusAmount ?? 0).toFixed(2));
+
+    if (!Number.isFinite(originalVideosTarget) || originalVideosTarget < 1) {
+      throw new Error('Original Videos Upload Target kam se kam 1 hona chahiye.');
+    }
+    if (!Number.isFinite(viewsPerVideoTarget) || viewsPerVideoTarget < 0) {
+      throw new Error('Views Per Video Target 0 ya usse zyada hona chahiye.');
+    }
+    if (!Number.isFinite(totalViewsTarget) || totalViewsTarget < 0) {
+      throw new Error('Total Views Target 0 ya usse zyada hona chahiye.');
+    }
+    if (!Number.isFinite(bonusAmount) || bonusAmount <= 0) {
+      throw new Error('Extra Bonus Amount (₹) 0 se zyada hona chahiye.');
+    }
+
+    const schedule = this.parseChallengeSchedule(input || {});
+    const allowedStatuses = new Set<ChallengeStatus>(['draft', 'active', 'paused', 'completed', 'cancelled', 'expired']);
+    const rawStatus = String(input?.status || 'active').toLowerCase() as ChallengeStatus;
+    const status: ChallengeStatus = allowedStatuses.has(rawStatus) ? rawStatus : 'active';
+
+    if (status === 'active' && Date.parse(schedule.expiresAt) < Date.now()) {
+      throw new Error('Active challenge ki Expiry Date & Time future mein honi chahiye.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const challenge: CreatorChallenge = {
+      id: 'chg_' + uuidv4().slice(0, 10),
+      challengeName,
+      targetMode,
+      ...(targetUserId ? { targetUserId, targetUserName } : {}),
+      originalVideosTarget,
+      viewsPerVideoTarget,
+      totalViewsTarget,
+      ...schedule,
+      bonusAmount,
+      status,
+      createdBy: adminActorId || 'usr_rajkali_owner',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (!Array.isArray(this.data.creator_challenges)) {
+      this.data.creator_challenges = [];
+    }
+    this.data.creator_challenges.unshift(challenge);
+
+    if (challenge.status === 'active') {
+      this.notifyChallengeUsers(challenge, 'activated', adminActorId);
+      for (const u of this.getTargetedUsersForChallenge(challenge)) {
+        this.evaluateChallengeForUser(challenge.id, u.id);
+      }
+    }
+
+    this.persist();
+    return challenge;
+  }
+
+  updateChallenge(id: string, input: any, adminActorId: string = 'usr_rajkali_owner'): CreatorChallenge {
+    this.syncExpiredChallenges();
+    const idx = (this.data.creator_challenges || []).findIndex(c => c.id === id);
+    if (idx === -1) {
+      throw new Error('Challenge nahi mila.');
+    }
+    const existing = this.data.creator_challenges[idx];
+    const prevStatus = existing.status;
+
+    const challengeName = input?.challengeName !== undefined
+      ? String(input.challengeName).trim()
+      : existing.challengeName;
+    if (challengeName.length < 2) {
+      throw new Error('Challenge Name kam se kam 2 characters ka hona chahiye.');
+    }
+
+    const rawMode = input?.targetMode !== undefined ? String(input.targetMode).toLowerCase() : existing.targetMode;
+    const targetMode: ChallengeTargetMode = rawMode === 'single' ? 'single' : 'all';
+
+    let targetUserId = existing.targetUserId;
+    let targetUserName = existing.targetUserName;
+    if (targetMode === 'all') {
+      targetUserId = undefined;
+      targetUserName = undefined;
+    } else if (input?.targetUserId !== undefined || input?.userId !== undefined) {
+      const rawUid = String(input?.targetUserId ?? input?.userId ?? '').trim();
+      const targetUser = this.findUserByIdentifier(rawUid);
+      if (!targetUser) {
+        throw new Error(`User ID "${rawUid}" database mein nahi mila.`);
+      }
+      targetUserId = targetUser.id;
+      targetUserName = targetUser.name;
+    } else if (!targetUserId) {
+      throw new Error('Single user challenge ke liye User ID select karein.');
+    }
+
+    const originalVideosTarget = input?.originalVideosTarget !== undefined
+      ? Math.floor(Number(input.originalVideosTarget))
+      : existing.originalVideosTarget;
+    const viewsPerVideoTarget = input?.viewsPerVideoTarget !== undefined
+      ? Math.floor(Number(input.viewsPerVideoTarget))
+      : existing.viewsPerVideoTarget;
+    const totalViewsTarget = input?.totalViewsTarget !== undefined
+      ? Math.floor(Number(input.totalViewsTarget))
+      : existing.totalViewsTarget;
+    const bonusAmount = input?.bonusAmount !== undefined
+      ? Number(Number(input.bonusAmount).toFixed(2))
+      : existing.bonusAmount;
+
+    if (!Number.isFinite(originalVideosTarget) || originalVideosTarget < 1) {
+      throw new Error('Original Videos Upload Target kam se kam 1 hona chahiye.');
+    }
+    if (!Number.isFinite(viewsPerVideoTarget) || viewsPerVideoTarget < 0) {
+      throw new Error('Views Per Video Target 0 ya usse zyada hona chahiye.');
+    }
+    if (!Number.isFinite(totalViewsTarget) || totalViewsTarget < 0) {
+      throw new Error('Total Views Target 0 ya usse zyada hona chahiye.');
+    }
+    if (!Number.isFinite(bonusAmount) || bonusAmount <= 0) {
+      throw new Error('Extra Bonus Amount (₹) 0 se zyada hona chahiye.');
+    }
+
+    const scheduleChanged =
+      input?.startDate !== undefined ||
+      input?.startTime !== undefined ||
+      input?.expiryDate !== undefined ||
+      input?.expiryTime !== undefined ||
+      input?.startsAt !== undefined ||
+      input?.expiresAt !== undefined;
+
+    const schedule = scheduleChanged
+      ? this.parseChallengeSchedule({
+          startDate: input?.startDate ?? existing.startDate,
+          startTime: input?.startTime ?? existing.startTime,
+          expiryDate: input?.expiryDate ?? existing.expiryDate,
+          expiryTime: input?.expiryTime ?? existing.expiryTime,
+          startsAt: input?.startsAt,
+          expiresAt: input?.expiresAt,
+        })
+      : {
+          startDate: existing.startDate,
+          startTime: existing.startTime,
+          expiryDate: existing.expiryDate,
+          expiryTime: existing.expiryTime,
+          startsAt: existing.startsAt,
+          expiresAt: existing.expiresAt,
+        };
+
+    const allowedStatuses = new Set<ChallengeStatus>(['draft', 'active', 'paused', 'completed', 'cancelled', 'expired']);
+    const nextStatus = input?.status && allowedStatuses.has(String(input.status).toLowerCase() as ChallengeStatus)
+      ? (String(input.status).toLowerCase() as ChallengeStatus)
+      : existing.status;
+
+    if (nextStatus === 'active' && Date.parse(schedule.expiresAt) < Date.now()) {
+      throw new Error('Active challenge ki Expiry Date & Time future mein honi chahiye.');
+    }
+
+    const updated: CreatorChallenge = {
+      ...existing,
+      challengeName,
+      targetMode,
+      targetUserId,
+      targetUserName,
+      originalVideosTarget,
+      viewsPerVideoTarget,
+      totalViewsTarget,
+      ...schedule,
+      bonusAmount,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.data.creator_challenges[idx] = updated;
+
+    if (updated.status === 'active') {
+      if (prevStatus === 'draft') {
+        this.notifyChallengeUsers(updated, 'activated', adminActorId);
+      }
+      for (const u of this.getTargetedUsersForChallenge(updated)) {
+        this.evaluateChallengeForUser(updated.id, u.id);
+      }
+    } else if (updated.status === 'paused' && prevStatus === 'active') {
+      this.notifyChallengeUsers(updated, 'paused', adminActorId);
+    } else if (updated.status === 'cancelled' && prevStatus !== 'cancelled') {
+      this.notifyChallengeUsers(updated, 'cancelled', adminActorId);
+    }
+
+    this.persist();
+    return updated;
+  }
+
+  updateChallengeStatus(id: string, status: ChallengeStatus, adminActorId: string = 'usr_rajkali_owner'): CreatorChallenge {
+    return this.updateChallenge(id, { status }, adminActorId);
+  }
+
+  private computeLiveChallengeMetricsForUser(challenge: CreatorChallenge, userId: string): {
+    canonicalUserId: string;
+    user?: User;
+    originalVideosCount: number;
+    qualifyingVideosCount: number;
+    totalValidViews: number;
+    isEligible: boolean;
+    videoBreakdown: ChallengeVideoProgress[];
+  } {
+    const user = this.findUserByIdentifier(userId);
+    const canonicalUserId = user?.id || this.resolveCanonicalUserId(userId);
+    const aliases = this.getUserAliasIds(user, canonicalUserId);
+    const startsAtMs = Date.parse(challenge.startsAt);
+    const expiresAtMs = Date.parse(challenge.expiresAt);
+
+    // 1. Only original videos uploaded by this creator strictly inside [startsAt, expiresAt]
+    const qualifyingUploads = this.data.media_files.filter(m => {
+      if (!this.isMediaOriginalVideo(m)) return false;
+      const matchesOwner =
+        aliases.has(String(m.userId || '').toLowerCase()) ||
+        (user?.email && m.userEmail?.toLowerCase() === user.email.toLowerCase());
+      if (!matchesOwner) return false;
+      const createdMs = Date.parse(m.createdAt);
+      return Number.isFinite(createdMs) && createdMs >= startsAtMs && createdMs <= expiresAtMs;
+    });
+
+    const uploadIds = new Set(qualifyingUploads.map(m => m.id));
+    const viewEvents = (this.data.challenge_view_events || []).filter(ev => {
+      if (!uploadIds.has(ev.mediaId) || ev.isOriginal === false) return false;
+      const evMs = Date.parse(ev.viewedAt);
+      return Number.isFinite(evMs) && evMs >= startsAtMs && evMs <= expiresAtMs;
+    });
+
+    const viewCountsByMedia = new Map<string, number>();
+    for (const ev of viewEvents) {
+      viewCountsByMedia.set(ev.mediaId, (viewCountsByMedia.get(ev.mediaId) || 0) + 1);
+    }
+
+    const videoBreakdown: ChallengeVideoProgress[] = qualifyingUploads.map(m => {
+      const validViews = viewCountsByMedia.get(m.id) || 0;
+      return {
+        mediaId: m.id,
+        title: m.title || m.originalName || 'Original Video',
+        thumbnailUrl: m.thumbnailUrl || m.posterUrl,
+        uploadedAt: m.createdAt,
+        validViews,
+        requiredViews: challenge.viewsPerVideoTarget,
+        meetsViewsTarget: validViews >= challenge.viewsPerVideoTarget,
+      };
+    });
+
+    const originalVideosCount = videoBreakdown.length;
+    const qualifyingVideosCount = videoBreakdown.filter(v => v.meetsViewsTarget).length;
+    const totalValidViews = videoBreakdown.reduce((sum, v) => sum + v.validViews, 0);
+    const isEligible =
+      originalVideosCount >= challenge.originalVideosTarget &&
+      qualifyingVideosCount >= challenge.originalVideosTarget &&
+      totalValidViews >= challenge.totalViewsTarget;
+
+    return {
+      canonicalUserId,
+      user,
+      originalVideosCount,
+      qualifyingVideosCount,
+      totalValidViews,
+      isEligible,
+      videoBreakdown,
+    };
+  }
+
+  private creditChallengeBonusOnce(
+    challenge: CreatorChallenge,
+    userId: string,
+    progress: CreatorChallengeProgress
+  ): { credited: boolean; transaction?: WalletTransaction } {
+    if (!Array.isArray(this.data.wallet_transactions)) {
+      this.data.wallet_transactions = [];
+    }
+    const user = this.findUserByIdentifier(userId);
+    if (!user || !this.isUserMonetized(user)) {
+      return { credited: false };
+    }
+    const canonicalUserId = user.id;
+
+    // Unique constraint guard: one bonus credit per (challengeId, userId)
+    const alreadyInLedger = this.data.wallet_transactions.find(
+      tx =>
+        tx.userId === canonicalUserId &&
+        tx.referenceType === 'creator_challenge' &&
+        tx.referenceId === challenge.id
+    );
+    if (progress.bonusCredited || alreadyInLedger) {
+      progress.bonusCredited = true;
+      if (alreadyInLedger) {
+        progress.walletTransactionId = alreadyInLedger.id;
+        progress.creditedAmount = alreadyInLedger.amount;
+        progress.creditedAt = progress.creditedAt || alreadyInLedger.createdAt;
+      }
+      return { credited: false, transaction: alreadyInLedger };
+    }
+
+    const nowIso = new Date().toISOString();
+    const tx: WalletTransaction = {
+      id: 'wtx_' + uuidv4().slice(0, 10),
+      userId: canonicalUserId,
+      title: 'Creator Challenge Bonus',
+      description: `${challenge.challengeName} completed (+₹${challenge.bonusAmount.toFixed(2)})`,
+      transactionType: 'creator_challenge_bonus',
+      direction: 'credit',
+      amount: Number(challenge.bonusAmount.toFixed(2)),
+      currency: 'INR',
+      referenceType: 'creator_challenge',
+      referenceId: challenge.id,
+      challengeId: challenge.id,
+      challengeName: challenge.challengeName,
+      status: 'completed',
+      createdAt: nowIso,
+    };
+    this.data.wallet_transactions.unshift(tx);
+
+    if (user) {
+      const before = this.getMonetizationData(canonicalUserId);
+      const settings = { ...((user as any).monetizationSettings || {}) };
+      const baseTotal =
+        settings.totalEarnings !== undefined && settings.totalEarnings !== null
+          ? Number(settings.totalEarnings)
+          : Number(before.totalEarnings || 0);
+      const baseWallet =
+        settings.walletBalance !== undefined && settings.walletBalance !== null
+          ? Number(settings.walletBalance)
+          : Number(before.walletBalance || 0);
+
+      settings.totalEarnings = Number((baseTotal + tx.amount).toFixed(2));
+      settings.walletBalance = Number((baseWallet + tx.amount).toFixed(2));
+      (user as any).monetizationSettings = settings;
+      user.updatedAt = nowIso;
+    }
+
+    progress.bonusCredited = true;
+    progress.creditedAmount = tx.amount;
+    progress.creditedAt = nowIso;
+    progress.walletTransactionId = tx.id;
+    progress.updatedAt = nowIso;
+
+    // Single-target challenge transitions to Completed once its creator earns the bonus
+    if (challenge.targetMode === 'single' && challenge.status === 'active') {
+      challenge.status = 'completed';
+      challenge.updatedAt = nowIso;
+    }
+
+    this.createNotification({
+      userId: canonicalUserId,
+      actorId: 'masti_challenge_bot',
+      actorName: 'Masti Creator Challenges',
+      type: 'monetization',
+      title: '🏆 Creator Challenge Bonus Credited!',
+      message: `Congratulations! "${challenge.challengeName}" complete ho gaya hai aur ₹${tx.amount.toFixed(2)} Extra Bonus aapke Masti Video Wallet mein credit kar diya gaya hai.`,
+    });
+
+    this.persist();
+    return { credited: true, transaction: tx };
+  }
+
+  evaluateChallengeForUser(
+    challengeId: string,
+    userId: string,
+    nowMs: number = Date.now()
+  ): { challenge: CreatorChallenge; progress: CreatorChallengeProgress; newlyCredited: boolean; transaction?: WalletTransaction } {
+    this.syncExpiredChallenges(nowMs);
+    const challenge = (this.data.creator_challenges || []).find(c => c.id === challengeId);
+    if (!challenge) {
+      throw new Error('Challenge not found.');
+    }
+
+    const user = this.findUserByIdentifier(userId);
+    const canonicalUserId = user?.id || this.resolveCanonicalUserId(userId);
+
+    if (!this.isChallengeTargetingUser(challenge, canonicalUserId)) {
+      throw new Error('Yeh challenge is user ke liye assigned nahi hai.');
+    }
+
+    if (!Array.isArray(this.data.creator_challenge_progress)) {
+      this.data.creator_challenge_progress = [];
+    }
+
+    let progress = this.data.creator_challenge_progress.find(
+      p => p.challengeId === challenge.id && p.userId === canonicalUserId
+    );
+
+    const startsAtMs = Date.parse(challenge.startsAt);
+    const expiresAtMs = Date.parse(challenge.expiresAt);
+    const inActiveWindow =
+      challenge.status === 'active' &&
+      Number.isFinite(startsAtMs) &&
+      Number.isFinite(expiresAtMs) &&
+      nowMs >= startsAtMs &&
+      nowMs <= expiresAtMs;
+
+    // Frozen if draft / paused / cancelled / expired / completed or outside window
+    if (!inActiveWindow) {
+      if (!progress) {
+        progress = {
+          id: 'cpg_' + uuidv4().slice(0, 10),
+          challengeId: challenge.id,
+          userId: canonicalUserId,
+          userName: user?.name || 'Masti Creator',
+          userEmail: user?.email,
+          userAvatar: (user as any)?.avatarUrl,
+          originalVideosCount: 0,
+          qualifyingVideosCount: 0,
+          totalValidViews: 0,
+          isEligible: false,
+          bonusCredited: false,
+          creditedAmount: 0,
+          videoBreakdown: [],
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+      }
+      return { challenge, progress, newlyCredited: false };
+    }
+
+    const computed = this.computeLiveChallengeMetricsForUser(challenge, canonicalUserId);
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (!progress) {
+      progress = {
+        id: 'cpg_' + uuidv4().slice(0, 10),
+        challengeId: challenge.id,
+        userId: canonicalUserId,
+        userName: user?.name || 'Masti Creator',
+        userEmail: user?.email,
+        userAvatar: (user as any)?.avatarUrl,
+        originalVideosCount: computed.originalVideosCount,
+        qualifyingVideosCount: computed.qualifyingVideosCount,
+        totalValidViews: computed.totalValidViews,
+        isEligible: computed.isEligible,
+        bonusCredited: false,
+        creditedAmount: 0,
+        videoBreakdown: computed.videoBreakdown,
+        updatedAt: nowIso,
+      };
+      this.data.creator_challenge_progress.push(progress);
+    } else {
+      progress.userName = user?.name || progress.userName;
+      progress.userEmail = user?.email || progress.userEmail;
+      progress.userAvatar = (user as any)?.avatarUrl || progress.userAvatar;
+      progress.originalVideosCount = computed.originalVideosCount;
+      progress.qualifyingVideosCount = computed.qualifyingVideosCount;
+      progress.totalValidViews = computed.totalValidViews;
+      progress.isEligible = computed.isEligible || progress.bonusCredited;
+      progress.videoBreakdown = computed.videoBreakdown;
+      progress.updatedAt = nowIso;
+    }
+
+    let newlyCredited = false;
+    let transaction: WalletTransaction | undefined;
+    if (computed.isEligible && !progress.bonusCredited) {
+      const creditResult = this.creditChallengeBonusOnce(challenge, canonicalUserId, progress);
+      newlyCredited = creditResult.credited;
+      transaction = creditResult.transaction;
+    }
+
+    this.persist();
+    return { challenge, progress, newlyCredited, transaction };
+  }
+
+  evaluateActiveChallengesForUser(userId: string, nowMs: number = Date.now()): Array<{ challengeId: string; newlyCredited: boolean }> {
+    this.syncExpiredChallenges(nowMs);
+    const results: Array<{ challengeId: string; newlyCredited: boolean }> = [];
+    for (const ch of this.data.creator_challenges || []) {
+      if (ch.status !== 'active') continue;
+      if (!this.isChallengeTargetingUser(ch, userId)) continue;
+      const res = this.evaluateChallengeForUser(ch.id, userId, nowMs);
+      results.push({ challengeId: ch.id, newlyCredited: res.newlyCredited });
+    }
+    return results;
+  }
+
+  getChallengesForUser(userIdOrEmail: string, nowMs: number = Date.now()) {
+    this.syncExpiredChallenges(nowMs);
+    const user = this.findUserByIdentifier(userIdOrEmail);
+    if (!user || !this.isUserMonetized(user)) {
+      return [];
+    }
+    const canonicalUserId = user.id;
+
+    const visible = (this.data.creator_challenges || []).filter(ch => {
+      if (ch.status === 'draft') return false;
+      return this.isChallengeTargetingUser(ch, canonicalUserId);
+    });
+
+    return visible.map(ch => {
+      const evaluated = this.evaluateChallengeForUser(ch.id, canonicalUserId, nowMs);
+      const prog = evaluated.progress;
+      return {
+        challenge: ch,
+        id: ch.id,
+        challengeName: ch.challengeName,
+        targetMode: ch.targetMode,
+        targetUserId: ch.targetUserId,
+        originalVideosTarget: ch.originalVideosTarget,
+        viewsPerVideoTarget: ch.viewsPerVideoTarget,
+        totalViewsTarget: ch.totalViewsTarget,
+        startDate: ch.startDate,
+        startTime: ch.startTime,
+        expiryDate: ch.expiryDate,
+        expiryTime: ch.expiryTime,
+        startsAt: ch.startsAt,
+        expiresAt: ch.expiresAt,
+        bonusAmount: ch.bonusAmount,
+        status: ch.status,
+        progress: {
+          originalVideosCount: prog.originalVideosCount,
+          qualifyingVideosCount: prog.qualifyingVideosCount,
+          totalValidViews: prog.totalValidViews,
+          originalVideosRemaining: Math.max(0, ch.originalVideosTarget - prog.originalVideosCount),
+          qualifyingVideosRemaining: Math.max(0, ch.originalVideosTarget - prog.qualifyingVideosCount),
+          totalViewsRemaining: Math.max(0, ch.totalViewsTarget - prog.totalValidViews),
+          isEligible: prog.isEligible,
+          bonusCredited: prog.bonusCredited,
+          creditedAmount: prog.creditedAmount,
+          creditedAt: prog.creditedAt,
+          walletTransactionId: prog.walletTransactionId,
+          videoBreakdown: prog.videoBreakdown,
+        },
+      };
+    });
+  }
+
+  getChallengeUserProgressList(challengeId: string, nowMs: number = Date.now()): {
+    challenge: CreatorChallenge;
+    userProgress: CreatorChallengeProgress[];
+  } {
+    this.syncExpiredChallenges(nowMs);
+    const challenge = (this.data.creator_challenges || []).find(c => c.id === challengeId);
+    if (!challenge) {
+      throw new Error('Challenge not found.');
+    }
+
+    const targets = this.getTargetedUsersForChallenge(challenge);
+    const storedForChallenge = (this.data.creator_challenge_progress || []).filter(
+      p => p.challengeId === challenge.id
+    );
+    const seenIds = new Set<string>();
+    const list: CreatorChallengeProgress[] = [];
+
+    for (const u of targets) {
+      seenIds.add(u.id);
+      const res = this.evaluateChallengeForUser(challenge.id, u.id, nowMs);
+      list.push({
+        ...res.progress,
+        userName: u.name,
+        userEmail: u.email,
+        userAvatar: (u as any).avatarUrl,
+      });
+    }
+
+    for (const sp of storedForChallenge) {
+      if (!seenIds.has(sp.userId)) {
+        const u = this.findUserByIdentifier(sp.userId);
+        list.push({
+          ...sp,
+          userName: u?.name || sp.userName || 'Creator',
+          userEmail: u?.email || sp.userEmail,
+          userAvatar: (u as any)?.avatarUrl || sp.userAvatar,
+        });
+      }
+    }
+
+    list.sort((a, b) => {
+      if (a.bonusCredited !== b.bonusCredited) return a.bonusCredited ? -1 : 1;
+      if (a.qualifyingVideosCount !== b.qualifyingVideosCount) {
+        return b.qualifyingVideosCount - a.qualifyingVideosCount;
+      }
+      return b.totalValidViews - a.totalValidViews;
+    });
+
+    return { challenge, userProgress: list };
+  }
+
+  getAdminChallengesOverview(nowMs: number = Date.now()) {
+    this.syncExpiredChallenges(nowMs);
+    return (this.data.creator_challenges || []).map(ch => {
+      const { userProgress } = this.getChallengeUserProgressList(ch.id, nowMs);
+      const completedUsersCount = userProgress.filter(p => p.bonusCredited).length;
+      const totalBonusPaid = Number(
+        userProgress.reduce((sum, p) => sum + (p.bonusCredited ? Number(p.creditedAmount || 0) : 0), 0).toFixed(2)
+      );
+      return {
+        ...ch,
+        targetedUsersCount: userProgress.length,
+        completedUsersCount,
+        totalBonusPaid,
+        userProgress,
+      };
+    });
+  }
+
+  getUserWalletTransactions(userIdOrEmail: string): WalletTransaction[] {
+    const user = this.findUserByIdentifier(userIdOrEmail);
+    const canonicalUserId = user?.id || this.resolveCanonicalUserId(userIdOrEmail);
+    const aliases = this.getUserAliasIds(user, canonicalUserId);
+    if (user?.email) aliases.add(user.email.toLowerCase());
+
+    return (this.data.wallet_transactions || [])
+      .filter(tx => aliases.has(String(tx.userId || '').toLowerCase()))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }
 }
 

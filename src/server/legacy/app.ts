@@ -10,6 +10,7 @@ import socialRouter from './routes/social';
 import videosRouter from './routes/videos';
 import searchRouter from './routes/search';
 import hlsRouter from './routes/hls';
+import challengesRouter from './routes/challenges';
 import { db } from './db';
 import { authenticate, requireAdmin } from './middleware/auth';
 
@@ -87,6 +88,13 @@ const getApiRootDiscovery = (req: express.Request) => {
         stats: `${baseUrl}/api/v1/social/monetization/:email`,
         payout: `${baseUrl}/api/v1/social/monetization/payout`
       },
+      challenges: {
+        my: `${baseUrl}/api/v1/challenges/my`,
+        user: `${baseUrl}/api/v1/challenges/user/:userId`,
+        verify: `${baseUrl}/api/v1/challenges/:id/verify`,
+        walletTransactions: `${baseUrl}/api/v1/challenges/wallet/transactions`,
+        admin: `${baseUrl}/api/v1/challenges/admin`
+      },
       webrtcCalling: {
         initiate: `${baseUrl}/api/v1/social/call`,
         signal: `${baseUrl}/api/v1/social/call/signal`,
@@ -115,6 +123,7 @@ app.use(['/api/v1/keys', '/api/keys'], keysRouter);
 app.use(['/api/v1/admin', '/api/admin'], adminRouter);
 app.use(['/api/v1/social', '/api/social', '/api/v1/users', '/api/users'], socialRouter);
 app.use(['/api/v1/search', '/api/search'], searchRouter);
+app.use(['/api/v1/challenges', '/api/challenges'], challengesRouter);
 
 // AdMob standalone endpoint alias
 app.get(['/api/v1/admob', '/api/admob'], (_req, res) => {
@@ -142,10 +151,57 @@ app.post(['/api/v1/admob', '/api/admob'], authenticate, requireAdmin, (req, res)
   }
 });
 
-// One-click ZIP download endpoint for all files updated today
-app.get(['/api/v1/download-updates', '/api/download-updates'], async (_req, res) => {
+const UPDATED_FILES_CATEGORIES = {
+  routing_and_types: [
+    'src/routes/index.tsx',
+    'src/legacy-app/types.ts',
+    'src/legacy-app/services/api.ts',
+  ],
+  frontend_admin_and_connect: [
+    'src/legacy-app/components/MonetizeToolHub.tsx',
+    'src/legacy-app/components/UserMonetizationCard.tsx',
+    'src/legacy-app/components/CreatorChallengesManager.tsx',
+    'src/legacy-app/components/ConnectHub.tsx',
+    'src/legacy-app/components/EasyConnectWizard.tsx',
+  ],
+  backend_routes_and_db: [
+    'src/server/legacy/db.ts',
+    'src/server/legacy/routes/admin.ts',
+    'src/server/legacy/routes/social.ts',
+    'src/server/legacy/routes/challenges.ts',
+    'src/server/legacy/app.ts',
+  ],
+  tests: [
+    'src/server/legacy/services/creatorChallenge.test.ts',
+  ],
+};
+
+const ALLOWED_UPDATE_FILES = new Set<string>(
+  Object.values(UPDATED_FILES_CATEGORIES).flat()
+);
+
+// One-click ZIP (or allowlisted single-file) download endpoint for all updated files
+app.get(['/api/v1/download-updates', '/api/download-updates'], async (req, res) => {
   try {
     const nodeFs = await import('node:fs');
+    const requestedFile = typeof req.query?.file === 'string' ? req.query.file.trim() : '';
+
+    if (requestedFile) {
+      if (!ALLOWED_UPDATE_FILES.has(requestedFile)) {
+        return res.status(404).json({ success: false, error: 'Requested file is not in updated files list' });
+      }
+      const absFilePath = path.resolve(process.cwd(), requestedFile);
+      if (!absFilePath.startsWith(path.resolve(process.cwd(), 'src') + path.sep) || !nodeFs.existsSync(absFilePath)) {
+        return res.status(404).json({ success: false, error: 'Updated file not found' });
+      }
+      const content = nodeFs.readFileSync(absFilePath);
+      const fileName = path.basename(requestedFile);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Length', String(content.byteLength));
+      return res.status(200).send(content);
+    }
+
     const zipPath = path.resolve(process.cwd(), 'public/downloads/masti-updated-files-today.zip');
     if (nodeFs.existsSync(zipPath)) {
       const buf = nodeFs.readFileSync(zipPath);
@@ -160,47 +216,22 @@ app.get(['/api/v1/download-updates', '/api/download-updates'], async (_req, res)
   }
 });
 
-// JSON list of all files updated today
+// JSON list of all updated files with per-file download links
 app.get(['/api/v1/updated-files', '/api/updated-files'], (req, res) => {
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
   const baseUrl = host ? `${proto}://${host}` : '';
+  const files = Array.from(ALLOWED_UPDATE_FILES).map((filePath) => ({
+    path: filePath,
+    downloadUrl: `${baseUrl}/api/download-updates?file=${encodeURIComponent(filePath)}`,
+  }));
   return res.status(200).json({
     success: true,
     downloadZipUrl: `${baseUrl}/api/v1/download-updates`,
     directZipUrl: `${baseUrl}/api/download-updates`,
-    totalFiles: 21,
-    updatedCategories: {
-      frontend_video_streaming: [
-        'src/legacy-app/components/VideoPlayerModal.tsx',
-        'src/legacy-app/services/videoEncoding.ts',
-        'src/legacy-app/services/wasmVideoEncoding.ts',
-        'src/legacy-app/utils/adaptiveStreaming.ts',
-        'src/legacy-app/components/ConnectHub.tsx',
-        'src/legacy-app/components/UploadHub.tsx',
-        'src/legacy-app/context/AuthContext.tsx',
-        'src/legacy-app/utils/apiUrl.ts',
-        'src/legacy-app/types.ts',
-      ],
-      backend_server_hls: [
-        'src/server/legacy/routes/hls.ts',
-        'src/server/legacy/services/videoQuality.ts',
-        'src/server/legacy/routes/videos.ts',
-        'src/server/legacy/routes/media.ts',
-        'src/server/legacy/services/urlSafety.ts',
-        'src/server/legacy/db.ts',
-      ],
-      user_payout_and_withdrawal: [
-        'src/legacy-app/components/WithdrawalRequests.tsx',
-        'src/legacy-app/components/UserMonetizationCard.tsx',
-      ],
-      tests: [
-        'src/legacy-app/utils/adaptiveStreaming.test.ts',
-        'src/server/legacy/services/videoQuality.test.ts',
-        'src/server/legacy/services/urlSafety.test.ts',
-        'src/legacy-app/utils/apiUrl.test.ts',
-      ],
-    },
+    totalFiles: files.length,
+    files,
+    updatedCategories: UPDATED_FILES_CATEGORIES,
   });
 });
 
