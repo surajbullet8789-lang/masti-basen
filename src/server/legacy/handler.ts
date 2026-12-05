@@ -384,4 +384,4 @@ export async function handleLegacy(request: Request): Promise<Response> {
   }
 
   return runWithWriteLock(executeWithDb);
-}
+        }
