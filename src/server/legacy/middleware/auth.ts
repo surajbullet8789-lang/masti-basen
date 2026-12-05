@@ -229,3 +229,6 @@ export const requireAdmin = (req: AuthenticatedRequest, res: Response, next: Nex
   }
   return next();
 };
+
+export const canAdminDelegate = (req: AuthenticatedRequest): boolean =>
+  req.user?.role === 'admin' && req.authMethod === 'apiKey';
