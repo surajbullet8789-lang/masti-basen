@@ -13,6 +13,7 @@ import { UserLoginDisplay } from './components/UserLoginDisplay.js';
 import { WalletAndPayoutsHub } from './components/WalletAndPayoutsHub.js';
 import { WithdrawalRequests } from './components/WithdrawalRequests.js';
 import { MonetizeToolHub } from './components/MonetizeToolHub.js';
+import { AdMobControlPanel } from './components/AdMobControlPanel.js';
 import { SocialChatModal } from './components/SocialChatModal.js';
 import { VideoPlayerModal } from './components/VideoPlayerModal.js';
 import { ImagePreviewModal } from './components/ImagePreviewModal.js';
@@ -339,8 +340,12 @@ function MainLayout() {
               </div>
             )}
 
-            {(activeTab === 'monetize' || activeTab === 'admob') && (
+            {activeTab === 'monetize' && (
               <MonetizeToolHub onOpenAuth={handleOpenAuth} />
+            )}
+
+            {activeTab === 'admob' && (
+              <AdMobControlPanel standalone onOpenAuth={handleOpenAuth} />
             )}
 
             {activeTab === 'wallet' && <WalletAndPayoutsHub />}
