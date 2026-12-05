@@ -128,6 +128,9 @@ const handleGetVideoFeed = (req: AuthenticatedRequest, res: Response) => {
 
     const feed = db.getVideoFeed(currentUserId, limitQuery, page, baseUrl, mode);
     const admob = db.getAdMobConfig();
+    if (typeof (req as any)._sweepPendingAutoQuality === 'function') {
+      (req as any)._sweepPendingAutoQuality();
+    }
 
     return res.status(200).json({
       success: true,
@@ -226,6 +229,7 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
         caption,
         tags: ['mastivideo', 'short', 'url_import'],
         folder: (req.body.folder as string) || (user.name ? user.name.trim().replace(/[/\\:*?"<>|]/g, '_') : 'Videos'),
+        isOriginal: false,
         viewsCount: 0,
         likesCount: 0,
         commentsCount: 0,
@@ -320,12 +324,24 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
       music: musicObj,
       tags: parsedTags,
       folder: (req.body.folder as string) || (user.name ? user.name.trim().replace(/[/\\:*?"<>|]/g, '_') : 'Videos'),
+      isOriginal:
+        req.body.isOriginal !== 'false' &&
+        req.body.isOriginal !== false &&
+        req.body.isRepost !== 'true' &&
+        req.body.isRepost !== true &&
+        !req.body.repostedFromId,
+      isRepost: req.body.isRepost === 'true' || req.body.isRepost === true,
+      repostedFromId: req.body.repostedFromId ? String(req.body.repostedFromId) : undefined,
       viewsCount: 0,
       likesCount: 0,
       commentsCount: 0,
       sharesCount: 0,
       savesCount: 0
     });
+
+    if (typeof (req as any)._scheduleAutoQuality === 'function') {
+      (req as any)._scheduleAutoQuality(createdMedia.id);
+    }
 
     const { qualities, qualityUrls } = buildQualityOptions(createdMedia.id, baseUrl, createdMedia.width, createdMedia.height, createdMedia.qualityFiles, createdMedia.hlsFiles);
     const adaptiveMeta = buildAdaptiveStreamMeta(createdMedia, baseUrl);
@@ -379,6 +395,9 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
       req.user?.role === 'admin' ||
       (req.user && item.userId === req.user.id)
     );
+    if (typeof (req as any)._sweepPendingAutoQuality === 'function') {
+      (req as any)._sweepPendingAutoQuality();
+    }
     const baseUrl = getBaseUrl(req);
 
     const enriched = items.map(item => {
@@ -792,6 +811,7 @@ router.post('/view', optionalAuth, (req: AuthenticatedRequest, res: Response) =>
       viewsCount: result.viewsCount,
       views: result.viewsCount,
       earningsEarned: result.earningsEarned,
+      totalEarnings: result.totalEarnings,
       message: 'View count incremented successfully'
     });
   } catch (err: any) {
@@ -808,7 +828,14 @@ router.post('/social/videos/:videoId/view', optionalAuth, (req: AuthenticatedReq
       : req.user?.id;
     const telemetry = extractWatchTelemetry(req.body);
     const result = db.recordMediaView(videoId, viewerId, telemetry);
-    return res.json({ success: true, viewsCount: result.viewsCount, views: result.viewsCount, data: result });
+    return res.json({
+      success: true,
+      viewsCount: result.viewsCount,
+      views: result.viewsCount,
+      earningsEarned: result.earningsEarned,
+      totalEarnings: result.totalEarnings,
+      data: result
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -1255,7 +1282,40 @@ router.get('/social/monetization', authenticate, (req: AuthenticatedRequest, res
   try {
     const actor = getActingUser(req);
     const monetization = db.getMonetizationData(actor.id);
-    return res.json({ success: true, data: monetization });
+    return res.json({
+      success: true,
+      walletBalance: monetization.walletBalance,
+      totalEarnings: monetization.totalEarnings,
+      walletTransactions: monetization.walletTransactions || [],
+      transactions: monetization.walletTransactions || [],
+      data: monetization
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/social/monetization/earn', authenticate, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const actor = getActingUser(req);
+    const amount = Number(req.body?.amount ?? req.body?.earnedAmount ?? req.body?.earnings ?? req.body?.adRevenue ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ success: false, error: 'Valid earning amount (> 0) is required' });
+    }
+    const result = db.creditUserEarnings(actor.id, amount, {
+      respectMonetizationStatus: req.body?.ignoreDisabled === true && req.user!.role === 'admin' ? false : true,
+      userName: req.body?.userName || actor.name,
+      email: actor.email,
+      firebaseUid: (actor as any).firebaseUid,
+    });
+    return res.json({
+      success: true,
+      userId: result.monetization.userId,
+      credited: result.credited,
+      totalEarnings: result.totalEarnings,
+      isEnabled: result.monetization.isEnabled,
+      data: result.monetization,
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }

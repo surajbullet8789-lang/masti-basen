@@ -248,6 +248,7 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
         duration: duration && Number.isFinite(duration) ? duration : undefined,
         width: width && Number.isFinite(width) ? width : undefined,
         height: height && Number.isFinite(height) ? height : undefined,
+        isOriginal: false,
         sourceShortSide: width && height ? Math.min(width, height) : undefined,
         tags: itemTags,
         folder: targetFolder
@@ -409,8 +410,21 @@ router.post('/upload', authenticate, upload.any(), async (req: AuthenticatedRequ
         qualityStatus: isVideo ? 'pending' : undefined,
         posterUrl,
         tags: itemTags.length > 0 ? itemTags : [mediaType, 'upload'],
-        folder
+        folder,
+        isOriginal:
+          isVideo &&
+          req.body.isOriginal !== 'false' &&
+          req.body.isOriginal !== false &&
+          req.body.isRepost !== 'true' &&
+          req.body.isRepost !== true &&
+          !req.body.repostedFromId,
+        isRepost: req.body.isRepost === 'true' || req.body.isRepost === true,
+        repostedFromId: req.body.repostedFromId ? String(req.body.repostedFromId) : undefined
       });
+
+      if (isVideo && typeof (req as any)._scheduleAutoQuality === 'function') {
+        (req as any)._scheduleAutoQuality(created.id);
+      }
 
       return enrichMediaItem(created, req);
     }));
@@ -504,6 +518,9 @@ router.get('/', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
     }
 
     const items = db.getAllMedia(filter);
+    if (typeof (req as any)._sweepPendingAutoQuality === 'function') {
+      (req as any)._sweepPendingAutoQuality();
+    }
     const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit as string, 10) || 50);
     const startIndex = (pageNum - 1) * limitNum;
@@ -654,7 +671,14 @@ router.get('/stream/:id', optionalAuth, (req: AuthenticatedRequest, res: Respons
     const variant = quality !== 'auto' ? item.qualityFiles?.[quality] : undefined;
 
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader(
+      'Cache-Control',
+      item.visibility === 'private'
+        ? 'private, no-store'
+        : variant
+        ? 'public, max-age=3600'
+        : 'public, max-age=120'
+    );
     res.setHeader('X-Video-Quality', variant ? quality : 'original');
     res.setHeader('X-Video-Transcoded', variant ? 'true' : 'false');
 

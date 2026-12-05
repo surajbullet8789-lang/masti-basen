@@ -61,6 +61,7 @@ router.get('/:id/master.m3u8', optionalAuth, (req: AuthenticatedRequest, res: Re
       ...(Number.isFinite(bufferHealthSec) && bufferHealthSec >= 0 ? { bufferHealthSec } : {}),
     });
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', item.visibility === 'private' ? 'private, no-store' : 'public, max-age=120');
     res.type(PLAYLIST_MIME);
     return res.send(manifest);
   } catch {
@@ -83,6 +84,7 @@ router.get('/:id/:quality/index.m3u8', optionalAuth, async (req: AuthenticatedRe
     const segmentBase = `/api/v1/hls/${encodeURIComponent(item.id)}/${encodeURIComponent(req.params.quality)}/segment`;
     const rewritten = rewriteVariantPlaylistUrls(playlist, segmentBase);
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', item.visibility === 'private' ? 'private, no-store' : 'public, max-age=300');
     res.type(PLAYLIST_MIME);
     return res.send(rewritten);
   } catch {
@@ -109,6 +111,8 @@ router.get('/:id/:quality/segment/:filename', optionalAuth, (req: AuthenticatedR
   }
 
   const encodedKey = storedKey.split('/').map(encodeURIComponent).join('/');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', item.visibility === 'private' ? 'private, no-store' : 'public, max-age=3600');
   return res.redirect(`/uploads/${encodedKey}`);
 });
 
