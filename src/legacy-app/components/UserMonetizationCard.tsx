@@ -4,7 +4,6 @@ import { MonetizationData, PayoutTransaction } from '../types.js';
 import { api, formatDate } from '../services/api.js';
 import { useToast } from './Toast.js';
 import {
-  Wallet,
   TrendingUp,
   Sparkles,
   IndianRupee,
@@ -23,7 +22,9 @@ import {
   Send,
   Zap,
   Building2,
-  QrCode
+  QrCode,
+  Edit3,
+  X
 } from 'lucide-react';
 
 interface UserMonetizationCardProps {
@@ -81,28 +82,51 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
 
   // Simple unified controls state
   const [customAdjustAmount, setCustomAdjustAmount] = useState<string>('50');
-  const [rate10kInput, setRate10kInput] = useState<string>(
-    initialData ? ((Number(initialData.rpm ?? 1)) * 10).toFixed(2) : '10.00'
+  const [rewardViewsInput, setRewardViewsInput] = useState<string>(
+    String(initialData?.rewardViewsTarget ?? 1000)
+  );
+  const [rewardAmountInput, setRewardAmountInput] = useState<string>(
+    initialData
+      ? Number(initialData.rewardAmount ?? initialData.rpm ?? 1).toFixed(2)
+      : '1.00'
   );
   const [savedBalanceMsg, setSavedBalanceMsg] = useState<string>('');
   const [savedRateMsg, setSavedRateMsg] = useState<string>('');
+  const [showRateEditor, setShowRateEditor] = useState<boolean>(false);
 
   const { showToast } = useToast();
   const pollTimerRef = useRef<any>(null);
   const isRateEditingRef = useRef<boolean>(false);
-  const lastSyncedRpmRef = useRef<number | null>(
-    initialData?.rpm !== undefined ? Number(initialData.rpm) : null
+  const lastSyncedRateKeyRef = useRef<string | null>(
+    initialData ? `${initialData.rewardViewsTarget ?? 1000}:${initialData.rewardAmount ?? initialData.rpm ?? 1}` : null
   );
 
-  // Sync 10k rate input from server ONLY when user is not typing
+  // Sync Reel Pay rate inputs from server ONLY when user is not typing
   useEffect(() => {
     if (!data) return;
-    const serverRpm = Number(data.rpm ?? 1);
-    if (!isRateEditingRef.current && lastSyncedRpmRef.current !== serverRpm) {
-      lastSyncedRpmRef.current = serverRpm;
-      setRate10kInput((serverRpm * 10).toFixed(2));
+    const serverViews = Number(data.rewardViewsTarget ?? 1000);
+    const serverAmt = Number(data.rewardAmount ?? data.rpm ?? 1);
+    const rateKey = `${serverViews}:${serverAmt}`;
+    if (!isRateEditingRef.current && lastSyncedRateKeyRef.current !== rateKey) {
+      lastSyncedRateKeyRef.current = rateKey;
+      setRewardViewsInput(String(serverViews));
+      setRewardAmountInput(Number.isInteger(serverAmt) ? String(serverAmt) : serverAmt.toFixed(2));
     }
   }, [data]);
+
+  // Keep synced when parent updates initialData (e.g. after bulk rate update)
+  useEffect(() => {
+    if (!initialData || isRateEditingRef.current) return;
+    const serverViews = Number(initialData.rewardViewsTarget ?? 1000);
+    const serverAmt = Number(initialData.rewardAmount ?? initialData.rpm ?? 1);
+    const rateKey = `${serverViews}:${serverAmt}`;
+    if (lastSyncedRateKeyRef.current !== rateKey) {
+      lastSyncedRateKeyRef.current = rateKey;
+      setData(initialData);
+      setRewardViewsInput(String(serverViews));
+      setRewardAmountInput(Number.isInteger(serverAmt) ? String(serverAmt) : serverAmt.toFixed(2));
+    }
+  }, [initialData]);
 
   const populateFields = (item: MonetizationData) => {
     const bd = item.bankDetails || {};
@@ -152,12 +176,20 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   // Initial load + periodic polling for real-time live wallet sync
   useEffect(() => {
     isRateEditingRef.current = false;
-    lastSyncedRpmRef.current = initialData?.rpm !== undefined ? Number(initialData.rpm) : null;
+    setShowRateEditor(false);
+    lastSyncedRateKeyRef.current = initialData
+      ? `${initialData.rewardViewsTarget ?? 1000}:${initialData.rewardAmount ?? initialData.rpm ?? 1}`
+      : null;
     if (initialData) {
+      const initViews = Number(initialData.rewardViewsTarget ?? 1000);
+      const initAmt = Number(initialData.rewardAmount ?? initialData.rpm ?? 1);
       setData(initialData);
-      setRate10kInput(((Number(initialData.rpm ?? 1)) * 10).toFixed(2));
+      setRewardViewsInput(String(initViews));
+      setRewardAmountInput(Number.isInteger(initAmt) ? String(initAmt) : initAmt.toFixed(2));
       populateFields(initialData);
       setLoading(false);
+      // Immediately fetch authoritative live rate & balance from server
+      fetchLiveMonetization(true);
     } else {
       fetchLiveMonetization(false);
     }
@@ -190,12 +222,12 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
 
       if (res.success && res.data) {
         setData(res.data);
-        const savedWallet = Number(res.data.walletBalance ?? nextWallet);
-        setSavedBalanceMsg(`Saved! Live Wallet ab ₹${savedWallet.toFixed(2)} hai.`);
+        const savedTotal = Number(res.data.totalEarnings ?? nextTotal);
+        setSavedBalanceMsg(`Saved! Total Earnings ab ₹${savedTotal.toFixed(2)} hai.`);
         showToast(
           'success',
           delta >= 0 ? `+₹${delta} Added & Saved` : `-₹${Math.abs(delta)} Deducted & Saved`,
-          `${userName} ka live wallet ab ₹${savedWallet.toFixed(2)} hai.`
+          `${userName} ki Total Earnings ab ₹${savedTotal.toFixed(2)} hai.`
         );
         if (onUpdate) onUpdate(res.data);
       } else {
@@ -208,28 +240,39 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
     }
   };
 
-  // Handle Save 10,000 Views Rate (₹)
-  const handleSave10kRate = async (targetRate10k?: number) => {
+  // Handle Save Exact Reel Pay Reward Views-to-Amount Rate (₹)
+  const handleSaveReelPayRate = async (targetViews?: number, targetAmount?: number) => {
     if (saving) return;
-    const rawVal = targetRate10k !== undefined ? targetRate10k : parseFloat(rate10kInput);
-    if (!Number.isFinite(rawVal) || rawVal < 0) {
-      showToast('error', 'Invalid Rate', 'Kripya sahi rate (₹) dalein.');
+    const viewsVal = targetViews !== undefined ? targetViews : Math.floor(parseFloat(rewardViewsInput));
+    const amtVal = targetAmount !== undefined ? targetAmount : parseFloat(rewardAmountInput);
+    if (!Number.isFinite(viewsVal) || viewsVal < 1) {
+      showToast('error', 'Invalid Views', 'Views target kam se kam 1 dalein.');
       return;
     }
-    const nextRpm = Number((rawVal / 10).toFixed(4));
+    if (!Number.isFinite(amtVal) || amtVal < 0) {
+      showToast('error', 'Invalid Rate', 'Kripya sahi paisa amount (₹) dalein.');
+      return;
+    }
+    const nextRpm = Number(((amtVal / viewsVal) * 1000).toFixed(6));
     isRateEditingRef.current = false;
     setSaving(true);
     setSavedRateMsg('');
     try {
-      const res = await api.updateMonetizationControl(userId, { rpm: nextRpm });
+      const res = await api.updateMonetizationControl(userId, {
+        rewardViewsTarget: viewsVal,
+        rewardAmount: Number(amtVal.toFixed(4)),
+        rpm: nextRpm,
+      });
       if (res.success && res.data) {
-        const savedRpm = Number(res.data.rpm ?? nextRpm);
-        const savedRate10k = savedRpm * 10;
-        lastSyncedRpmRef.current = savedRpm;
+        const savedViews = Number(res.data.rewardViewsTarget ?? viewsVal);
+        const savedAmt = Number(res.data.rewardAmount ?? amtVal);
+        lastSyncedRateKeyRef.current = `${savedViews}:${savedAmt}`;
         setData(res.data);
-        setRate10kInput(savedRate10k.toFixed(2));
-        setSavedRateMsg(`Saved! Har 10,000 views par ab ₹${savedRate10k.toFixed(2)} milenge.`);
-        showToast('success', 'Rate Saved', `Har 10,000 views par ab ₹${savedRate10k.toFixed(2)} milenge.`);
+        setRewardViewsInput(String(savedViews));
+        setRewardAmountInput(Number.isInteger(savedAmt) ? String(savedAmt) : savedAmt.toFixed(2));
+        setSavedRateMsg(`Saved! Har ${savedViews.toLocaleString()} views par ab ₹${savedAmt.toFixed(2)} milenge.`);
+        setShowRateEditor(false);
+        showToast('success', 'Reel Pay Rate Saved', `Har ${savedViews.toLocaleString()} views par ab ₹${savedAmt.toFixed(2)} milenge.`);
         if (onUpdate) onUpdate(res.data);
       } else {
         showToast('error', 'Failed', res.error || 'Could not save rate');
@@ -331,9 +374,9 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
       return;
     }
 
-    const currentBalance = data?.walletBalance || 0;
+    const currentBalance = availableWithdrawalBalance;
     if (amountNum > currentBalance) {
-      showToast('error', 'Insufficient Balance', `Available wallet balance is ₹${currentBalance.toFixed(2)}.`);
+      showToast('error', 'Insufficient Balance', `Available earnings for withdrawal: ₹${currentBalance.toFixed(2)}.`);
       return;
     }
 
@@ -430,7 +473,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
   };
 
   const isMonetizationActive = data ? (data.isEnabled !== false && data.monetizationStatus !== 'disabled') : true;
-  const currentWalletBalance = data?.walletBalance ?? 0;
+  const totalEarningsAmount = Number(data?.totalEarnings ?? 0);
+  const availableWithdrawalBalance = Math.max(0, Number(data?.walletBalance ?? data?.totalEarnings ?? 0));
 
   if (loading) {
     return (
@@ -465,7 +509,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
             onClick={() => fetchLiveMonetization(false)}
             disabled={refreshing}
             className="p-1 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/60 text-slate-300 hover:text-white transition-all flex items-center gap-1 text-[10px] font-semibold cursor-pointer active:scale-95"
-            title="Fetch latest wallet balance from server"
+            title="Fetch latest total earnings from server"
           >
             <RefreshCw className={`w-3 h-3 text-cyan-400 ${refreshing ? 'animate-spin' : ''}`} />
             <span>{refreshing ? 'Syncing...' : 'Sync Now'}</span>
@@ -546,9 +590,9 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
           </div>
         </div>
 
-        {/* Live Wallet Balance, Total Earnings & Views Summary RIGHT ON TOP */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {/* Card 1: Live Available Wallet Balance */}
+        {/* Total Earnings & Views Summary RIGHT ON TOP */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* Card 1: Total Earnings (Synced per User ID from Masti Video App) */}
           <div className={`p-3.5 rounded-xl border space-y-1 transition-all ${
             isMonetizationActive
               ? 'bg-gradient-to-br from-emerald-950/60 via-slate-950 to-slate-900 border-emerald-500/40 shadow-md'
@@ -556,7 +600,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
           }`}>
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-                <Wallet className="w-3.5 h-3.5" /> Live Wallet Balance
+                <TrendingUp className="w-3.5 h-3.5" /> Total Earnings
               </span>
               <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${
                 isMonetizationActive
@@ -568,28 +612,15 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
             </div>
             <div className="text-2xl font-black text-white font-mono tracking-tight flex items-center gap-0.5">
               <IndianRupee className="w-5 h-5 text-emerald-400 shrink-0" />
-              <span>{currentWalletBalance.toFixed(2)}</span>
-            </div>
-            <p className="text-[10px] text-slate-400 truncate">
-              {data?.bankDetails?.upiId ? `UPI: ${data.bankDetails.upiId}` : 'Live Wallet Earning'}
-            </p>
-          </div>
-
-          {/* Card 2: Total Lifetime Earnings & 10k Rate */}
-          <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5 text-indigo-400" /> Total Earnings
-            </span>
-            <div className="text-2xl font-black text-indigo-300 font-mono tracking-tight flex items-center gap-0.5">
-              <IndianRupee className="w-5 h-5 text-indigo-400 shrink-0" />
-              <span>{(data?.totalEarnings ?? 0).toFixed(2)}</span>
+              <span>{totalEarningsAmount.toFixed(2)}</span>
             </div>
             <p className="text-[10px] text-cyan-300 font-mono truncate">
-              10k Views Rate: ₹{((Number(data?.rpm ?? 1)) * 10).toFixed(2)}
+              Reel Pay Rate: ₹{Number(data?.rewardAmount ?? data?.rpm ?? 1).toFixed(2)} / {Number(data?.rewardViewsTarget ?? 1000).toLocaleString()} views
+              {data?.bankDetails?.upiId ? ` • UPI: ${data.bankDetails.upiId}` : ''}
             </p>
           </div>
 
-          {/* Card 3: Monetized Views */}
+          {/* Card 2: Monetized Views */}
           <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
             <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5 text-cyan-400" /> Monetized Views
@@ -689,7 +720,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
               <div className="space-y-1">
                 <h4 className="text-sm font-bold text-emerald-400">Earning Kam / Jyada Karein</h4>
                 <p className="text-xs text-slate-400">
-                  Button dabate hi upar Wallet Earning turant kam ya jyada hokar save ho jayegi.
+                  Button dabate hi upar Total Earnings turant kam ya jyada hokar save ho jayegi.
                 </p>
               </div>
 
@@ -698,7 +729,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                   <button
                     key={amt}
                     type="button"
-                    disabled={saving || currentWalletBalance <= 0}
+                    disabled={saving || totalEarningsAmount <= 0}
                     onClick={() => handleQuickAdjustBalance(amt)}
                     className="px-3 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-700/60 text-rose-200 text-xs font-bold font-mono cursor-pointer disabled:opacity-40 transition-colors"
                   >
@@ -745,7 +776,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={saving || currentWalletBalance <= 0}
+                  disabled={saving || totalEarningsAmount <= 0}
                   onClick={() => {
                     const num = Math.abs(parseFloat(customAdjustAmount) || 0);
                     if (num > 0) handleQuickAdjustBalance(-num);
@@ -764,72 +795,175 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
               )}
             </div>
 
-            {/* Box 2: 10,000 Views Par Kitna Paisa Dena Hai (₹) */}
-            <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
-              <div className="space-y-1">
-                <h4 className="text-sm font-bold text-cyan-400">10,000 Views Par Kitna Paisa Dena Hai (₹)</h4>
-                <p className="text-xs text-slate-400">
-                  Abhi set hai: Har 10,000 views par user ko{' '}
-                  <strong className="text-cyan-300 font-mono">₹{((Number(data?.rpm ?? 1)) * 10).toFixed(2)}</strong> milenge.
-                </p>
-              </div>
+            {/* Box 2: Reel Pay Reward — Collapsible (closes after Save, reopens via Edit) */}
+            {(() => {
+              const savedViews = Math.max(1, Math.floor(Number(data?.rewardViewsTarget ?? 1000)));
+              const savedAmt = Math.max(0, Number(data?.rewardAmount ?? data?.rpm ?? 1));
+              const previewViews = Math.max(1, Math.floor(Number(rewardViewsInput) || savedViews));
+              const previewAmt = Math.max(0, Number(rewardAmountInput) || 0);
+              const perView = previewAmt / previewViews;
 
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₹</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={rate10kInput}
-                    onFocus={() => { isRateEditingRef.current = true; }}
-                    onChange={(e) => {
-                      isRateEditingRef.current = true;
-                      setRate10kInput(e.target.value);
-                    }}
-                    className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-sm focus:outline-none focus:border-cyan-500"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSave10kRate()}
-                  className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{saving ? 'Saving...' : 'Save Rate'}</span>
-                </button>
-              </div>
+              if (!showRateEditor) {
+                return (
+                  <div className="p-3.5 rounded-2xl bg-gradient-to-r from-cyan-950/35 via-slate-950 to-emerald-950/25 border border-cyan-500/35 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-cyan-300">
+                          <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span className="truncate">Reel Pay Reward</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 mt-0.5">
+                          Har <strong className="text-white font-mono">{savedViews.toLocaleString()}</strong> views par{' '}
+                          <strong className="text-emerald-300 font-mono">₹{savedAmt.toFixed(2)}</strong>{' '}
+                          <span className="text-cyan-300 font-mono">(₹{(savedAmt / savedViews).toFixed(4)}/view)</span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          isRateEditingRef.current = false;
+                          setRewardViewsInput(String(savedViews));
+                          setRewardAmountInput(Number.isInteger(savedAmt) ? String(savedAmt) : savedAmt.toFixed(2));
+                          setShowRateEditor(true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
 
-              <div className="flex flex-wrap gap-2">
-                {[10, 50, 100, 200, 500, 1000].map((preset) => (
+                    {savedRateMsg && (
+                      <div className="px-3 py-1.5 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{savedRateMsg}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              return (
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-cyan-950/35 via-slate-950 to-emerald-950/25 border border-cyan-500/35 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-black text-cyan-300 flex items-center gap-1.5">
+                        <Zap className="w-4 h-4 text-amber-400" />
+                        <span>Reel Pay Reward — Kitna Views Par Kitna Paisa (₹)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        Har <strong className="text-white font-mono">{previewViews.toLocaleString()}</strong> views par{' '}
+                        <strong className="text-emerald-300 font-mono">₹{previewAmt.toFixed(2)}</strong> milega{' '}
+                        <span className="text-cyan-300 font-mono">(₹{perView.toFixed(4)} / view exact)</span>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        isRateEditingRef.current = false;
+                        setShowRateEditor(false);
+                      }}
+                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-white cursor-pointer shrink-0"
+                      title="Close"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
                   <button
-                    key={preset}
                     type="button"
                     disabled={saving}
-                    onClick={() => {
-                      isRateEditingRef.current = false;
-                      setRate10kInput(preset.toFixed(2));
-                      handleSave10kRate(preset);
-                    }}
-                    className={`px-3 py-1 rounded-xl border text-xs font-bold font-mono cursor-pointer transition-colors disabled:opacity-40 ${
-                      Math.round((Number(data?.rpm ?? 1)) * 10) === preset
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                    }`}
+                    onClick={() => handleSaveReelPayRate()}
+                    className="w-full px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 text-xs font-extrabold shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    ₹{preset}
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saving ? 'Saving Rate...' : 'Save Rate'}</span>
                   </button>
-                ))}
-              </div>
 
-              {savedRateMsg && (
-                <div className="px-3 py-1.5 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{savedRateMsg}</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-slate-300 uppercase block">
+                        Views Target (Kitna Views)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={rewardViewsInput}
+                        onFocus={() => { isRateEditingRef.current = true; }}
+                        onChange={(e) => {
+                          isRateEditingRef.current = true;
+                          setRewardViewsInput(e.target.value);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[100, 500, 1000, 5000, 10000].map(v => (
+                          <button
+                            key={v}
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                              isRateEditingRef.current = true;
+                              setRewardViewsInput(String(v));
+                            }}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold border cursor-pointer disabled:opacity-40 ${
+                              Math.floor(Number(rewardViewsInput)) === v
+                                ? 'bg-cyan-600 text-white border-cyan-400'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/50'
+                            }`}
+                          >
+                            {v.toLocaleString()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-emerald-300 uppercase block">
+                        Paisa / Reward Amount (₹)
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-400 text-xs font-bold">₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={rewardAmountInput}
+                          onFocus={() => { isRateEditingRef.current = true; }}
+                          onChange={(e) => {
+                            isRateEditingRef.current = true;
+                            setRewardAmountInput(e.target.value);
+                          }}
+                          className="w-full pl-7 pr-3 py-2 rounded-xl bg-slate-900 border border-emerald-500/40 text-xs font-mono font-bold text-emerald-300 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[1, 5, 10, 25, 50, 100].map(a => (
+                          <button
+                            key={a}
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                              isRateEditingRef.current = true;
+                              setRewardAmountInput(String(a));
+                            }}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold border cursor-pointer disabled:opacity-40 ${
+                              Number(rewardAmountInput) === a
+                                ? 'bg-emerald-600 text-white border-emerald-400'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-emerald-500/50'
+                            }`}
+                          >
+                            ₹{a}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {/* Toggle Enable / Disable */}
@@ -858,8 +992,8 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 type="button"
                 onClick={() => {
                   setShowWithdrawDrawer(!showWithdrawDrawer);
-                  if (!withdrawAmount && currentWalletBalance > 0) {
-                    setWithdrawAmount(String(currentWalletBalance));
+                  if (!withdrawAmount && availableWithdrawalBalance > 0) {
+                    setWithdrawAmount(String(availableWithdrawalBalance));
                   }
                 }}
                 className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-emerald-600 hover:from-amber-500 hover:to-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-md shadow-emerald-950/30 active:scale-98 cursor-pointer"
@@ -891,7 +1025,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
             </div>
 
             <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-800/40">
-              Available: ₹{currentWalletBalance.toFixed(2)}
+              Available: ₹{availableWithdrawalBalance.toFixed(2)}
             </span>
           </div>
 
@@ -935,11 +1069,11 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                   type="number"
                   step="0.01"
                   min="1"
-                  max={currentWalletBalance}
+                  max={availableWithdrawalBalance}
                   disabled={!isMonetizationActive || withdrawing}
                   value={withdrawAmount}
                   onChange={(e) => setWithdrawAmount(e.target.value)}
-                  placeholder={`Max: ${currentWalletBalance.toFixed(2)}`}
+                  placeholder={`Max: ${availableWithdrawalBalance.toFixed(2)}`}
                   className="w-full pl-9 pr-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                   required
                 />
@@ -951,7 +1085,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                   <button
                     key={preset}
                     type="button"
-                    disabled={!isMonetizationActive || currentWalletBalance < preset}
+                    disabled={!isMonetizationActive || availableWithdrawalBalance < preset}
                     onClick={() => setWithdrawAmount(String(preset))}
                     className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-300 text-[11px] font-mono cursor-pointer"
                   >
@@ -960,11 +1094,11 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
                 ))}
                 <button
                   type="button"
-                  disabled={!isMonetizationActive || currentWalletBalance <= 0}
-                  onClick={() => setWithdrawAmount(String(currentWalletBalance))}
+                  disabled={!isMonetizationActive || availableWithdrawalBalance <= 0}
+                  onClick={() => setWithdrawAmount(String(availableWithdrawalBalance))}
                   className="px-2.5 py-1 rounded-lg bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/60 text-emerald-300 text-[11px] font-bold font-mono cursor-pointer"
                 >
-                  Withdraw All (₹{currentWalletBalance.toFixed(2)})
+                  Withdraw All (₹{availableWithdrawalBalance.toFixed(2)})
                 </button>
               </div>
             </div>
@@ -1282,7 +1416,7 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
 
               <button
                 type="submit"
-                disabled={!isMonetizationActive || withdrawing || currentWalletBalance < 1}
+                disabled={!isMonetizationActive || withdrawing || availableWithdrawalBalance < 1}
                 className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-all flex items-center gap-2 shadow-lg shadow-emerald-950/50 cursor-pointer"
               >
                 {withdrawing ? (
@@ -1303,21 +1437,50 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
       )}
 
 
-      {/* ---------------- LIVE PAYOUT & WITHDRAWAL HISTORY ---------------- */}
+      {/* ---------------- LIVE PAYOUT & CHALLENGE BONUS TRANSACTION HISTORY ---------------- */}
       <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-bold text-white">
             <History className="w-4 h-4 text-cyan-400" />
-            <span>Withdrawal & Payout History</span>
+            <span>Wallet &amp; Payout Transaction History</span>
           </div>
           <span className="text-[10px] text-slate-400 font-mono">
-            {data?.payouts?.length || 0} Transactions
+            {(data?.walletTransactions?.length || 0) + (data?.payouts?.length || 0)} Transactions
           </span>
         </div>
 
-        {data?.payouts && data.payouts.length > 0 ? (
-          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-            {data.payouts.map((p) => (
+        {(data?.walletTransactions && data.walletTransactions.length > 0) || (data?.payouts && data.payouts.length > 0) ? (
+          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+            {(data?.walletTransactions || []).map((tx) => (
+              <div
+                key={tx.id}
+                className="p-2.5 rounded-lg bg-emerald-950/25 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-emerald-400">
+                      +₹{Number(tx.amount || 0).toFixed(2)}
+                    </span>
+                    <span className="px-1.5 py-0.2 text-[9px] font-bold uppercase rounded bg-purple-500/25 text-purple-200">
+                      {tx.title || 'Creator Challenge Bonus'}
+                    </span>
+                    <span className="px-1.5 py-0.2 text-[9px] font-bold uppercase rounded bg-emerald-500/20 text-emerald-300">
+                      {tx.status}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-300 truncate mt-0.5">
+                    {tx.description || tx.challengeName || 'Challenge Bonus Credited'} • {formatDate(tx.createdAt)}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-900/50 text-emerald-300 font-mono uppercase">
+                    CREDIT
+                  </span>
+                </div>
+              </div>
+            ))}
+
+            {(data?.payouts || []).map((p) => (
               <div
                 key={p.id}
                 className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs hover:border-slate-700 transition-colors"
@@ -1354,10 +1517,10 @@ export const UserMonetizationCard: React.FC<UserMonetizationCardProps> = ({
         ) : (
           <div className="py-3 px-2 rounded-lg bg-slate-900/50 border border-dashed border-slate-800 text-center">
             <p className="text-xs text-slate-400">
-              No previous withdrawals yet.
+              No previous withdrawals or bonus credits yet.
             </p>
             <p className="text-[10px] text-slate-500 mt-0.5">
-              Available wallet balance (₹{currentWalletBalance.toFixed(2)}) is ready for instant withdrawal.
+              Available earnings (₹{availableWithdrawalBalance.toFixed(2)}) ready for instant withdrawal.
             </p>
           </div>
         )}

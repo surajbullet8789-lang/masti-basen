@@ -256,48 +256,65 @@ export const requestUpiPayout = async (userId, amount, upiId, panNumber, panHold
     handleTestConnection();
   }, [isAuthenticated, user?.id, user?.apiKey]);
 
-  // Replit One-Prompt Integration Instructions with API Key
-  const replitAiPrompt = `Connect our Masti Video app to the MastiBase Cloud backend using this API Key & Base URL:
+  // Compact, Complete Replit One-Prompt Integration (Matches ConnectHub Master Prompt)
+  const replitAiPrompt = `Connect this Masti Video App to our live MastiBase Backend API. Replace all mock/local Firestore counts with real API calls.
 
-1. CONFIGURATION CREDENTIALS:
-- Base Server URL: "${currentBaseUrl}"
-- API Key Header: "x-api-key: ${apiKey}"
-- Replit Secret / Env Variable: MASTI_API_KEY="${apiKey}"
-- Your Creator Account Email: "${user?.email || 'your-email@gmail.com'}"
+1. AUTH & HEADERS (SEND ON EVERY REQUEST):
+- Base URL: "${currentBaseUrl}"
+- Headers: "x-api-key": "${apiKey}", "x-user-id": "<logged_in_email_or_id>" (+ "Authorization": "Bearer <Firebase_ID_Token>" when logged in via Firebase)
+- Replit Secret: MASTI_API_KEY="${apiKey}"
+- Creator Email: "${user?.email || 'your-email@gmail.com'}"
 
-2. LIVE SOCIAL, SAVE & SHARE ENDPOINTS:
-- Feed: GET ${currentBaseUrl}/api/videos/feed (Returns multi-quality video URLs, Creator DP, Blue Tick isVerified, Likes, Comments, Saves, Shares)
-- Like/Unlike Video: POST ${currentBaseUrl}/api/v1/social/like ({ mediaId, userId, userName })
-- Bookmark/Save Video (Toggle): POST ${currentBaseUrl}/api/v1/social/bookmark ({ mediaId, userId }) -> Returns { success: true, isBookmarked: boolean, savesCount: number }
-- Get User Bookmarked Videos: GET ${currentBaseUrl}/api/v1/social/bookmarks/:emailOrUserId -> Returns list of all saved video reels
-- Share Video Tracking: POST ${currentBaseUrl}/api/v1/social/share ({ mediaId, userId, platform: 'whatsapp'|'instagram'|'copy_link' }) -> Returns { success: true, sharesCount: number }
-- Comments List/Post: GET & POST ${currentBaseUrl}/api/v1/social/comment ({ mediaId, text, userId, userName })
-- Follow/Unfollow Creator: POST ${currentBaseUrl}/api/v1/social/follow ({ followingId, followerId, followerName })
-- Video Views Increment: POST ${currentBaseUrl}/api/v1/videos/view ({ mediaId, userId })
-- Video Upload: POST ${currentBaseUrl}/api/v1/media/upload (multipart formData with 'files', 'title', 'description', 'userEmail')
-- Creator 360° Profile & Blue Tick: GET ${currentBaseUrl}/api/v1/social/user/:email/synced-profile (Returns isVerified, followers, following, totalLikes, socialLinks)
-- Creator Earnings & UPI/Bank Payouts: GET & POST ${currentBaseUrl}/api/v1/social/monetization/:email & /api/v1/social/monetization/payout
+2. LOGIN, DP & 2-WAY PROFILE SYNC:
+- Email Sync: POST ${currentBaseUrl}/api/auth/email-sync { email, name, username, avatarUrl, bio }
+- Firebase Login: POST ${currentBaseUrl}/api/auth/firebase-login { firebaseUid, email, name, avatarUrl, phoneNumber, username }
+- Edit Own Profile (call immediately after save; NEVER send userId in body): PUT ${currentBaseUrl}/api/videos/social/profile/me (Bearer token) { name, username, avatarUrl, bio, socialLinks } -> use response.user.id
+- Sync Profile Details: POST ${currentBaseUrl}/api/v1/social/user/sync { userId, firebaseUid, email, userName, username, userAvatar, bio, socialLinks }
+- Get Live Profile & Exact Counts: GET ${currentBaseUrl}/api/v1/social/user/:emailOrId/synced-profile
+  -> Render server user.id, name, username, avatarUrl, bio, socialLinks, isVerified (Blue Tick), followersCount, followingCount, postsCount, totalLikes, totalComments, totalShares, totalSaves, totalViews, unreadNotificationsCount, unreadChatsCount, uploadedMedia, savedMediaIds, likedMediaIds. Auto-refresh on open & every 6s. NEVER read counts from Firestore.
 
-3. AUTHENTICATION:
-Send 'x-api-key: ${apiKey}' in all request headers (or 'Authorization: Bearer <Firebase_ID_Token>').
+3. REELS FEED, HLS & MULTI-QUALITY VIDEO PLAYER (4G/5G AUTO-SWITCH):
+- Feed: GET ${currentBaseUrl}/api/videos/feed?userId=<emailOrId>&mode=for_you|following|latest
+- Auto Quality (Network Adaptive): Play item.hlsMasterUrl (pass ?networkType=4g|5g|2g|3g&downlinkMbps=<speed>&dataSaver=1|0 when returned) else pick from item.qualityUrls using phone network: Data Saver ON or 2G/3G (<1.5 Mbps) -> 260p/360p; 4G (1.5-8 Mbps) -> 360p/460p (260p fallback); 5G/WiFi (>=8 Mbps & healthy buffer) -> 720p/1080p automatically (live switch when network changes 4G <-> 5G).
+- Quality Picker: ONLY show saved options from item.qualities / item.qualityUrls ("1080p","720p","460p","360p","260p","auto"); seekTo(currentPos) on switch; never serve Original if missing.
+- Prefetch next reel via item.preloadHints.nextHlsMasterUrl (skip if Data Saver ON).
+- Bind item.profile (id, name, username, avatarUrl, isVerified, followersCount) & item.social (views, likes, comments, shares, saves, isLiked, isFollowingCreator, isBookmarked).
 
-PROFILE EDIT SYNC (call this immediately after a user's profile is saved in Masti Video):
-PUT ${currentBaseUrl}/api/videos/social/profile/me
-Headers: Authorization: Bearer <that signed-in user's Masti Base/Firebase token>
-JSON body: { "name": "...", "username": "...", "avatarUrl": "...", "bio": "..." }
-Do not send a userId in the body; the signed-in account determines the permanent Masti Base user ID. Use response.user.id as that ID.
+4. VIEWS, WATCH TELEMETRY, SOCIAL & SEARCH:
+- View (credits exact Reel Pay earning): POST ${currentBaseUrl}/api/v1/social/view { mediaId, viewerId, durationSec } -> update UI to returned viewsCount
+- Watch Telemetry (personalizes feed): POST ${currentBaseUrl}/api/v1/social/watch { mediaId, viewerId, watchTimeSec, durationSec, completionRate, replayed, skipped } (skipped: true if <2s)
+- Like: POST ${currentBaseUrl}/api/v1/social/like { mediaId, userId, userName }
+- Comments: GET ${currentBaseUrl}/api/v1/social/comments/:mediaId | POST ${currentBaseUrl}/api/v1/social/comment { mediaId, userId, userName, userAvatar, comment }
+- Follow/Unfollow: POST ${currentBaseUrl}/api/v1/social/follow { followerId, followingId } | Lists: GET /followers/:userId & /following/:userId
+- Bookmark/Save: POST ${currentBaseUrl}/api/v1/social/bookmark { mediaId, userId } | List: GET ${currentBaseUrl}/api/v1/social/bookmarks/:emailOrId
+- Share: POST ${currentBaseUrl}/api/v1/social/share { mediaId, userId, platform }
+- Search (videos, users, hashtags): GET ${currentBaseUrl}/api/v1/search?query=<text>&type=all
 
-4. UI DATA BINDING & ACTIONS:
-- Creator DP: item.profile.avatarUrl
-- Creator Name: item.profile.name (@item.profile.username)
-- Verified Badge: item.profile.isVerified (Show Blue Tick badge next to name)
-- Followers Count: item.profile.followersCount
-- Likes Count & State: item.social.likes, item.social.isLiked (Heart button)
-- Save / Bookmark State: item.isBookmarked, item.social.saves, item.savesCount (Bookmark icon toggles via POST /bookmark)
-- Share Action & Counter: item.social.shares, item.sharesCount (Share sheet triggers POST /share)
-- Video Multi-Quality Streams: item.qualityUrls["1080p"], ["720p"], ["460p"], ["360p"], ["260p"], ["auto"]
+5. VIDEO UPLOAD & MULTI-QUALITY VARIANTS:
+- Upload Video (multipart/form-data): POST ${currentBaseUrl}/api/v1/media/upload
+  Fields: files (or video on /api/videos/upload), userId, userEmail, userName, userAvatar, title, description, isOriginal, width, height, duration
+- Optional Quality/HLS upload: POST /api/v1/media/:id/quality/:quality (file), POST /api/v1/media/:id/hls/:quality, finalize POST /api/v1/media/:id/quality-status { qualityStatus: "ready" }.
 
-Please implement the API service layer and connect all feed, like, save/bookmark, share, follow, and comment components to these live endpoints.`;
+6. MONETIZATION, REEL PAY REWARD, PAYOUTS & ADMOB:
+- Global Switch & AdMob Config: GET ${currentBaseUrl}/api/v1/social/monetization/config & GET ${currentBaseUrl}/api/v1/admob
+  -> Check global isEnabled, isAdMobEnabled, appId, bannerAdUnitId, interstitialAdUnitId, rewardedAdUnitId, nativeAdUnitId, appOpenAdUnitId, customAdUnits, reelsAdFrequency, testMode.
+- Creator Wallet & Exact Reel Pay Rate: GET ${currentBaseUrl}/api/v1/social/monetization/:emailOrId
+  -> Shows isEnabled, monetizationStatus, walletBalance (₹), totalEarnings (₹), rewardViewsTarget, rewardAmount, perViewEarning, totalViews, monetizedViews, bankDetails, payouts, walletTransactions.
+- Save Payout/KYC Setup (UPI/PhonePe/Bank/PAN): POST/PUT ${currentBaseUrl}/api/videos/social/monetization/payout-setup { method, originalName, accountHolderName, upiId, phonepeUpiId, bankName, accountNumber, ifsc, panNumber, mobileNumber, gmailAddress, country, state, district, post, zipCode }
+- Withdraw Request: POST ${currentBaseUrl}/api/v1/social/monetization/payout { userId, amount, method: "upi"|"phonepe"|"bank_transfer", accountInfo }
+- NEVER edit walletBalance on client; server calculates all earnings & payouts.
+
+7. CREATOR CHALLENGES & EXTRA BONUS SYSTEM:
+- Fetch Challenges & Wallet History: GET ${currentBaseUrl}/api/v1/challenges/my (or /api/v1/challenges/user/:userId)
+  -> Returns challenges (challengeName, status, originalVideosTarget, viewsPerVideoTarget, totalViewsTarget, startAt, expiresAt, bonusAmount, progress { validOriginalVideosCount, qualifyingVideosCount, totalValidViews, isEligible, bonusCredited }), walletBalance, totalEarnings, walletTransactions.
+- Verify & Auto-Credit Challenge: POST ${currentBaseUrl}/api/v1/challenges/:id/verify
+- Wallet History Endpoint: GET ${currentBaseUrl}/api/v1/challenges/wallet/transactions
+- Show Challenge Details, Progress, Start/Expiry Date-Time, Bonus Amount (₹), Challenge notifications, and "Creator Challenge Bonus" in Wallet History.
+
+8. REAL-TIME CHAT, NOTIFICATIONS & AUDIO/VIDEO CALLS:
+- Chat: POST ${currentBaseUrl}/api/v1/social/chat/send { senderId, senderName, receiverId, message } | GET /chat/threads/:userId | GET /chat/conversation?user1=...&user2=...
+- Notifications: GET ${currentBaseUrl}/api/v1/social/notifications/:userId | POST /notifications/read/:id | POST /notifications/read-all/:userId
+- WebRTC Calls: POST ${currentBaseUrl}/api/v1/social/call { receiverId, receiverName, callType: "video"|"audio" } | POST /call/signal | GET /call/signals/:userId (poll 1.5s) | POST /call/status { callId, status }.`;
 
   const flutterOneFileCode = `// ==============================================================
 // 📱 MASTI VIDEO APP (APK / REPLIT) -> FLUTTER CONNECTOR
